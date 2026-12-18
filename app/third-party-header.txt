@@ -1,13 +1,14 @@
 THIRD-PARTY NOTICES
 
-This community application includes independently built PICO enhancement modules.
+This community fork builds upon pico-connect-enhancements by doxtor6 (MIT License)
+and adds PICO Motion Tracker wrist-fusion and VRChat/OVR gesture enhancements.
 It does not distribute PICO's original driver or SDK binaries. Supported originals
 are read, checked and backed up locally on the recipient's computer.
 
 OpenVR driver interface declarations: Valve Corporation, BSD-style license below.
-Native modules were compiled with GCC 13.2 / MinGW-w64. GCC runtime libraries are
-covered by GPL version 3 with the GCC Runtime Library Exception 3.1.
-MinGW-w64 and winpthreads notices are included below.
+Native modules may be compiled with MSVC (Visual C++ Build Tools, static runtime)
+or GCC / MinGW-w64 (covered by GPL version 3 with GCC Runtime Library Exception 3.1).
+MinGW-w64 and winpthreads notices are included below for MinGW builds.
 
 License source locations:
 https://github.com/ValveSoftware/openvr/blob/master/LICENSE

@@ -1,6 +1,6 @@
 ﻿using System.Reflection;
-[assembly: AssemblyTitle("PICO 手势与串流增强")]
+[assembly: AssemblyTitle("PICO 手势与手腕追踪增强")]
 [assembly: AssemblyProduct("PICO Enhancements")]
-[assembly: AssemblyDescription("手势与射线、整手防抖、桌面串流码率。社区增强工具。")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
+[assembly: AssemblyDescription("手腕追踪器与视觉手追融合、OVR/OVRAS/VRChat 快捷手势、整手防抖与桌面串流码率。社区增强分支。")]
+[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyFileVersion("1.7.0.0")]

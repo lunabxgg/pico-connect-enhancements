@@ -80,6 +80,7 @@ static void clickStabilizerEngineTests() {
         testLiveControls.clickStabilize=true; testLiveControls.rightTrigger=false; RayHarness off; off.pose=validRayPose(); off.arm();
         off.pose=validRayPose(.01); off.frame(off.pinch,30);
         check(off.lastOutput.vecPosition[0]==.01&&off.input.scalars[20]==0,"trigger mapping off: no anchor");
+        engine.stop();
     }
-    testLiveControls=LiveControls{}; testFilterConfig=handfilter::Config{}; engine.stop();
+    testLiveControls=LiveControls{}; testFilterConfig=handfilter::Config{};
 }

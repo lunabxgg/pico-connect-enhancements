@@ -29,7 +29,7 @@ static class PackageTests {
             Check(Payload.FileHash(AppPaths.Within(root,AppPaths.RelativeFiles[2]))==Payload.DesktopHash,"desktop payload installed");
             Check(Payload.FileHash(AppPaths.Within(root,AppPaths.RelativeFiles[3]))==Payload.OriginalSdkHash,"SDK backup generated locally");
             string config=Path.Combine(AppPaths.DriverDirectory(root),"codex-controls.ini");var values=Profile.Read(config);
-            Check(values["DesktopStream/Enabled"]=="0"&&values["Controls/Enabled"]=="1"&&!values.Keys.Any(k=>Profile.Obsolete.Any(o=>k.StartsWith(o))),"fresh defaults contain only the three kept features");
+            Check(values["DesktopStream/Enabled"]=="0"&&values["Controls/Enabled"]=="1"&&values["WristBridge/Enabled"]=="1"&&!values.Keys.Any(k=>Profile.Obsolete.Any(o=>k.StartsWith(o))),"fresh defaults contain wrist fusion and core features without obsolete keys");
             values["Controls/LeftHoldMs"]="1300";values["DesktopStream/TargetMbps"]="275";values["Future/Keep"]="yes";Profile.Save(AppPaths.DriverDirectory(root),values);
             string configHash=Payload.FileHash(config),backupHash=Payload.FileHash(Path.Combine(home,"backups","driver.original"));engine.Install(root,s=>{});
             Check(Payload.FileHash(config)==configHash,"repair preserves entire config byte-for-byte");

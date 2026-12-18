@@ -63,7 +63,7 @@ sealed class StepCard : Panel {
 }
 
 sealed class SetupWindow : Form {
-    public const string ProjectUrl="https://github.com/doxtor6/pico-connect-enhancements";
+    public const string ProjectUrl="https://github.com/lunabxgg/pico-connect-enhancements";
     enum Phase { Idle, Working, Done, Failed }
     readonly bool testing;
     readonly string autoAction;
@@ -90,8 +90,8 @@ sealed class SetupWindow : Form {
         StartPosition=FormStartPosition.CenterScreen;
 
         var header=new Panel{Dock=DockStyle.Top,Height=S(104),BackColor=ControlPanel.Night};
-        header.Controls.Add(new Label{Text="PICO 手势与串流增强",Font=new Font(Font.FontFamily,18,FontStyle.Bold),ForeColor=Color.White,Location=new Point(S(26),S(16)),AutoSize=true});
-        header.Controls.Add(new Label{Text="按下面 4 步完成安装，大约 1 分钟。每一步都会自动检查。",ForeColor=Color.FromArgb(200,218,230),Location=new Point(S(29),S(56)),AutoSize=true});
+        header.Controls.Add(new Label{Text="PICO 手势与手腕追踪增强",Font=new Font(Font.FontFamily,18,FontStyle.Bold),ForeColor=Color.White,Location=new Point(S(26),S(16)),AutoSize=true});
+        header.Controls.Add(new Label{Text="手腕追踪器 + 视觉手追融合增强分支 · 按下面 4 步完成安装，大约 1 分钟。",ForeColor=Color.FromArgb(200,218,230),Location=new Point(S(29),S(56)),AutoSize=true});
         header.Controls.Add(new Label{Text="v"+Payload.AppVersion+"  ·  Windows 64 位  ·  已验证 PICO 互联 "+Payload.PicoVersion+"，其他版本自动适配",ForeColor=Color.FromArgb(150,178,196),Font=new Font(Font.FontFamily,8.5f),Location=new Point(S(29),S(80)),AutoSize=true});
 
         var footer=new Panel{Dock=DockStyle.Bottom,Height=S(58),BackColor=Color.White};
@@ -259,7 +259,7 @@ sealed class SetupWindow : Form {
         install.Enabled=ready;
         // 4. Use
         useStep.Set(isInstalled?StepState.Active:StepState.Pending,
-            "① 启动 PICO 互联，连接头显\n② 在 PICO 互联里打开“手势追踪”（必须，否则没有手部数据）\n③ 启动 SteamVR，放下手柄、抬起双手\n左手掌心朝上捏合 1 秒打开 Dashboard；右手捏合 = 点击，握拳 = 抓取。");
+            "① 启动 PICO 互联连接头显，打开“手势追踪”（佩戴手腕追踪器时一并连接全身追踪）\n② 启动 SteamVR，放下手柄、抬起双手即可体验手腕追踪与裸手融合\n右手 3 秒握拳 3 次开关 OVR；左手握拳空间拖拽；右手捏住 1 秒启动 5 秒全身校准。");
         launchPico.Enabled=isInstalled&&!working&&PicoExe()!=null&&!busy.Contains("PICO 互联");
         openPanel.Enabled=isInstalled&&!working;
         remove.Visible=installed!=null;remove.Enabled=!working;

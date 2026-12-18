@@ -101,6 +101,41 @@ public:
 #include "hand_filter_tests.h"
 #include "live_controls_tests.h"
 #include "palm_gesture_tests.h"
+static void wristBridgeConfigTests() {
+    testLiveControls=LiveControls{}; testFilterConfig=handfilter::Config{}; testWristConfig=wristtracker::Config{};
+    testWristConfig.leftFistSpaceDrag=true;
+    testWristConfig.rightFistOvrToggle=true;
+    testWristConfig.tripleFistWindowMs=3000;
+    testWristConfig.rightPinchCalibTimer=true;
+    testWristConfig.calibCountdownMs=4000;
+    Harness h;
+    engine.record(1,"/input/y/click",18,Kind::Boolean);
+    engine.record(1,"/input/y/touch",19,Kind::Boolean);
+    // Left fist -> Y button when leftFistSpaceDrag is on
+    h.arm(1); h.frame(1,h.four,10);
+    check(h.input.booleans[18]&&h.input.booleans[19],"left fist presses /input/y for OVRAS space drag");
+    // Hot-disable leftFistSpaceDrag -> releases /input/y immediately
+    testWristConfig.leftFistSpaceDrag=false;
+    gestureTestNow+=1000; h.frame(1,h.four,10);
+    check(!h.input.booleans[18]&&!h.input.booleans[19],"disabling leftFistSpaceDrag releases /input/y");
+    // Right 3x fist within 3s -> triggers dual grip double-tap sequence
+    h.arm(2);
+    h.frame(2,h.four,20); h.hold(2,h.open,40);
+    h.frame(2,h.four,500); h.hold(2,h.open,40);
+    h.frame(2,h.four,500);
+    // At sequence start (0ms < 40ms lead-off), grip is 0; at +60ms (in first 90ms tap), BOTH left & right grips are 1!
+    check(h.input.scalars[12]==0&&h.input.scalars[22]==0,"OVR double-tap lead-off clears both grips");
+    h.frame(2,h.open,60);
+    check(h.input.scalars[12]==1&&h.input.scalars[22]==1,"OVR double-tap pulses BOTH left and right grips");
+    gestureTestNow+=1500; h.arm(2);
+    // Right pinch held 1s -> fires 250ms dual-trigger after configured 4s countdown
+    h.hold(2,h.pinch,1020); h.arm(2);
+    check(h.input.scalars[10]==0&&h.input.scalars[20]==0,"dual trigger not yet fired during countdown");
+    gestureTestNow+=4010; engine.pose(1,h.pose); engine.pose(2,h.pose); engine.tick();
+    check(h.input.scalars[10]==1&&h.input.scalars[20]==1,"configured FBT countdown fires simultaneous left+right trigger");
+    engine.stop();
+    testWristConfig=wristtracker::Config{};
+}
 static void smoke(const wchar_t* path) {
     HMODULE dll=LoadLibraryExW(path,nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
     check(dll!=nullptr,"load wrapper with actual PICO dependencies");
@@ -114,6 +149,6 @@ static void smoke(const wchar_t* path) {
     error=0; check(factory("CodexUnknownInterface_999",&error)==nullptr,"unsupported interface forwarded correctly");
 }
 int wmain(int argc,wchar_t** argv) {
-    try { timingTests(); engineTests(); handRayTests(); rayEngineTests(); clickStabilizerUnitTests(); clickStabilizerEngineTests(); wholeHandTests(); handFilterTests(); handFilterIntegrationTests(); liveControlsTests(); palmGestureTests(); interfaceRoutingTests(); if(argc==2) smoke(argv[1]); std::cout<<"PASS: "<<checks<<" checks\n"; return 0; }
+    try { testWristConfig.enabled=false; testWristConfig.leftFistSpaceDrag=false; testWristConfig.rightFistOvrToggle=false; testWristConfig.rightPinchCalibTimer=false; timingTests(); engineTests(); handRayTests(); rayEngineTests(); clickStabilizerUnitTests(); clickStabilizerEngineTests(); wholeHandTests(); handFilterTests(); handFilterIntegrationTests(); liveControlsTests(); palmGestureTests(); interfaceRoutingTests(); wristBridgeConfigTests(); if(argc==2) smoke(argv[1]); std::cout<<"PASS: "<<checks<<" checks\n"; return 0; }
     catch(const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<" (Win32="<<GetLastError()<<")\n"; return 1; }
 }

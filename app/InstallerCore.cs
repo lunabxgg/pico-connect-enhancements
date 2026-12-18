@@ -35,7 +35,7 @@ sealed class Compatibility {
     public bool Verified,VrchatFix,DesktopModule;
 }
 static class AppPaths {
-    public const string Name="PICO 手势与串流增强";
+    public const string Name="PICO 手势与手腕追踪增强";
     // Every published version carries AssemblyProduct "PICO Enhancements".
     public static bool IsOurApp(string file){try{return FileVersionInfo.GetVersionInfo(file).ProductName=="PICO Enhancements";}catch{return false;}}
     // The application icon (app/app.ico), shared by both windows.
@@ -62,7 +62,7 @@ static class AppPaths {
     }
 }
 static class Payload {
-    public const string AppVersion="1.6.0",PicoVersion="20.6.7";
+    public const string AppVersion="1.7.0",PicoVersion="20.6.7";
     // PICO Connect 20.6.7 (Streaming Service 2.5.6.7, build 104286354). Values from tools/locate_offsets.py.
     // This is the verified build. Other builds are handled without recorded values: see PeImage.
     public const string OriginalDriverHash="f636d9e64468c96e7f9073a53f90a1c2efeddca20f598e193dca6a77a5eb7c85";
@@ -74,8 +74,8 @@ static class Payload {
     public static readonly string HandHash=Hash(Hand),DesktopHash=Hash(Desktop);
     // Published hand-module.dll: 1.3.2-1.3.4 (with pinch ray lock), 1.4.0-1.4.2 (input not routed on 20.6.7), 1.4.3-1.5.1.
     // Published desktop-module.dll: the last entry is 1.4.0-1.5.1. Later builds are also recognised by PeImage.IsOurProxy.
-    public static readonly HashSet<string> KnownHand=new HashSet<string>(new[]{HandHash,"26de4176c4b23d30cb7ae145f9dd9690f7137b42cdc8131fc435f6bb25f20a4f","eae6567ca00902bed656e381ca388ff225f5ebb0dd7203c7b8658b970fac0ab6","e499efb207a316260bad5ab169e3054b11f5cb647d5b563122d5ba5f9a5c125f","1beaf6f8044d68946742bb0471743711c6279c50883c3cf849dd1bb1a56bed90","271399a1bed38ef0283e166a7972ef1a28bd52c0c07260bc84ef6c98a5997a5e"});
-    public static readonly HashSet<string> KnownDesktop=new HashSet<string>(new[]{DesktopHash,"519cd63694cc3dfe5dcf1198707886a100a3d793b02b5300b114cfefc6e96aa4","a8a292d509350b96c05d43b2304cd3c2059ca9283d78c0186af038188b7b6b23","f6e6acbf370e5219cecdd1f394d34ef033f0d3d76c3e51f679cd26c35fbce7b5","334ae38bae5480488dfe9e488c3dacb10c9bc22ec8750c6d127d12b59b3d76da","11f333cee35a85dd7253b91afcf6f2ce67fd50a1d886f61903d79968efdae499","e4f0093c6a0fe6cb11cd61bf5f4aa70ba1847eaac91b2d1187d2d90fa16062fd","355ab5002d57ddbb688f55089377c66c50a94e917f5cd314fe6e36bb9be5c0d3","77d4cb5a52e119f7db5447172210fadb6f71c42a62e3f8bf5fc444893ce8b758"});
+    public static readonly HashSet<string> KnownHand=new HashSet<string>(new[]{HandHash,"2df856e21bdc59111970f0b2d8e42c78f672ed2b718b3b405e8c2b860072988d","26de4176c4b23d30cb7ae145f9dd9690f7137b42cdc8131fc435f6bb25f20a4f","eae6567ca00902bed656e381ca388ff225f5ebb0dd7203c7b8658b970fac0ab6","e499efb207a316260bad5ab169e3054b11f5cb647d5b563122d5ba5f9a5c125f","1beaf6f8044d68946742bb0471743711c6279c50883c3cf849dd1bb1a56bed90","271399a1bed38ef0283e166a7972ef1a28bd52c0c07260bc84ef6c98a5997a5e"});
+    public static readonly HashSet<string> KnownDesktop=new HashSet<string>(new[]{DesktopHash,"bfda230a0dcda2def9ba2d4a9333f63c79b2bfbf64ad442bad117eda0c6f2d91","519cd63694cc3dfe5dcf1198707886a100a3d793b02b5300b114cfefc6e96aa4","a8a292d509350b96c05d43b2304cd3c2059ca9283d78c0186af038188b7b6b23","f6e6acbf370e5219cecdd1f394d34ef033f0d3d76c3e51f679cd26c35fbce7b5","334ae38bae5480488dfe9e488c3dacb10c9bc22ec8750c6d127d12b59b3d76da","11f333cee35a85dd7253b91afcf6f2ce67fd50a1d886f61903d79968efdae499","e4f0093c6a0fe6cb11cd61bf5f4aa70ba1847eaac91b2d1187d2d90fa16062fd","355ab5002d57ddbb688f55089377c66c50a94e917f5cd314fe6e36bb9be5c0d3","77d4cb5a52e119f7db5447172210fadb6f71c42a62e3f8bf5fc444893ce8b758"});
     static byte[] Read(string name){using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream(name)){if(s==null)throw new IOException("缺少应用内置模块："+name);using(var m=new MemoryStream()){s.CopyTo(m);return m.ToArray();}}}
     public static string Hash(byte[] bytes){using(var h=SHA256.Create())return BitConverter.ToString(h.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
     public static string FileHash(string path){return Hash(File.ReadAllBytes(path));}

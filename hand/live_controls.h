@@ -108,7 +108,7 @@ inline void publishControlsStatus(const LiveControls& c) {
     if(!GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768)) return;
     std::wstring dir=std::wstring(local)+L"\\PicoHandControl"; CreateDirectoryW(dir.c_str(),nullptr);
     auto target=dir+L"\\driver-status.ini",stage=target+L".tmp";
-    std::wstring wide=L"[Driver]\nVersion=25\nProcessId="+std::to_wstring(GetCurrentProcessId())+
+    std::wstring wide=L"[Driver]\nVersion=26\nProcessId="+std::to_wstring(GetCurrentProcessId())+
         L"\nAppliedRevision="+c.revision+L"\n";
     int n=WideCharToMultiByte(CP_UTF8,0,wide.data(),int(wide.size()),nullptr,0,nullptr,nullptr);
     std::string data(n,'\0'); WideCharToMultiByte(CP_UTF8,0,wide.data(),int(wide.size()),data.data(),n,nullptr,nullptr);

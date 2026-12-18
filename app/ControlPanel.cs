@@ -21,6 +21,11 @@ static class Profile {
         {"HandFilter/Enabled","1"},{"HandFilter/PositionMinCutoff","2"},{"HandFilter/PositionBeta","15"},
         {"HandFilter/RotationMinCutoff","2"},{"HandFilter/RotationBeta","3"},{"HandFilter/DerivativeCutoff","1"},
         {"HandFilter/VelocityCutoff","6"},{"HandFilter/MaxCutoff","30"},
+        {"WristBridge/Enabled","1"},{"WristBridge/OpticalWeightPercent","85"},
+        {"WristBridge/FingerRelaxEnabled","1"},{"WristBridge/LeftRollDeg","0"},{"WristBridge/RightRollDeg","0"},
+        {"WristBridge/RightFistOvrToggle","1"},{"WristBridge/TripleFistWindowMs","3000"},
+        {"WristBridge/LeftFistSpaceDrag","1"},
+        {"WristBridge/RightPinchCalibTimer","1"},{"WristBridge/CalibDelaySec","5"},
         {"DesktopStream/Enabled","0"},{"DesktopStream/TargetMbps","60"}
     };
     // Sections of features removed in 1.4.0 (pinch lock, VR bitrate, desktop quality);
@@ -106,7 +111,12 @@ sealed class ControlPanel : Form {
         {"HandFilter/PositionMinCutoff","HandFilter/Enabled"},{"HandFilter/PositionBeta","HandFilter/Enabled"},
         {"HandFilter/RotationMinCutoff","HandFilter/Enabled"},{"HandFilter/RotationBeta","HandFilter/Enabled"},
         {"HandFilter/DerivativeCutoff","HandFilter/Enabled"},{"HandFilter/VelocityCutoff","HandFilter/Enabled"},
-        {"HandFilter/MaxCutoff","HandFilter/Enabled"},{"DesktopStream/TargetMbps","DesktopStream/Enabled"}
+        {"HandFilter/MaxCutoff","HandFilter/Enabled"},
+        {"WristBridge/OpticalWeightPercent","WristBridge/Enabled"},{"WristBridge/FingerRelaxEnabled","WristBridge/Enabled"},
+        {"WristBridge/LeftRollDeg","WristBridge/Enabled"},{"WristBridge/RightRollDeg","WristBridge/Enabled"},
+        {"WristBridge/TripleFistWindowMs","WristBridge/RightFistOvrToggle"},
+        {"WristBridge/CalibDelaySec","WristBridge/RightPinchCalibTimer"},
+        {"DesktopStream/TargetMbps","DesktopStream/Enabled"}
     };
     readonly System.Windows.Forms.Timer saveTimer=new System.Windows.Forms.Timer {Interval=500};
     readonly System.Windows.Forms.Timer statusTimer=new System.Windows.Forms.Timer {Interval=1500};
@@ -122,7 +132,7 @@ sealed class ControlPanel : Form {
     bool loading,dirty,saveFailed;
     string revision="";
     // Must match Version= in hand/live_controls.h publishControlsStatus().
-    const string DriverVersion="25";
+    const string DriverVersion="26";
     public static readonly Color Ink=Color.FromArgb(27,41,56),Muted=Color.FromArgb(94,111,128),Accent=Color.FromArgb(16,119,128),
         Canvas=Color.FromArgb(243,246,249),Line=Color.FromArgb(222,229,235),Tint=Color.FromArgb(229,241,242),Night=Color.FromArgb(23,43,60);
     static readonly Color Good=Color.FromArgb(92,214,170),Wait=Color.FromArgb(244,190,92),Idle=Color.FromArgb(160,180,195),Bad=Color.FromArgb(255,120,110);
@@ -136,7 +146,7 @@ sealed class ControlPanel : Form {
 
         // Header: title, live driver status, master switch.
         var header=new Panel {Dock=DockStyle.Top,Height=S(96),BackColor=Night};
-        header.Controls.Add(new Label {Text="PICO 手势与串流增强",Font=new Font(Font.FontFamily,18,FontStyle.Bold),ForeColor=Color.White,Location=new Point(S(26),S(16)),AutoSize=true});
+        header.Controls.Add(new Label {Text="PICO 手势与手腕追踪增强",Font=new Font(Font.FontFamily,18,FontStyle.Bold),ForeColor=Color.White,Location=new Point(S(26),S(16)),AutoSize=true});
         statusDot.Text="●"; statusDot.AutoSize=true; statusDot.Location=new Point(S(28),S(60)); statusDot.Font=new Font(Font.FontFamily,9); statusDot.ForeColor=Idle;
         status.AutoSize=true; status.Location=new Point(S(46),S(60)); status.Font=new Font(Font.FontFamily,9); status.ForeColor=Color.FromArgb(200,218,230);
         header.Controls.Add(statusDot); header.Controls.Add(status);
@@ -180,6 +190,21 @@ sealed class ControlPanel : Form {
         };
 
         content.Dock=DockStyle.Fill; content.Padding=new Padding(S(24),S(18),S(10),0);
+
+        var wrist=Page("手腕追踪融合","◎");
+        Note(wrist,"专为“PICO 体感追踪器绑手腕 + 裸手视觉手追”打造：视野内以视觉精准定位并吸收惯性漂移，手移到胸前盲区、身后或转头脱离视野时由手腕追踪器无缝接管，不再卡死或突变。\n未佩戴手腕追踪器时，也可单独使用下方的 OVR 呼出、空间拖拽与全身追踪延时校准手势。");
+        Section(wrist,"手腕追踪器 + 视觉手追融合");
+        Toggle(wrist,"启用手腕追踪与视觉手追融合","自动识别 SteamVR 中的 LeftWrist / RightWrist 追踪点，在视野内外平滑过渡手部位置与自然待机手掌朝向。","WristBridge/Enabled");
+        Number(wrist,"视野内视觉位置权重","%；默认 85%（85% 视觉手追 + 15% 手腕追踪器）。调高更贴合视觉手位，调低增强追踪器占比。","WristBridge/OpticalWeightPercent",50,95,5,0);
+        Toggle(wrist,"脱离视野时五指自然舒展防反折","手移出视野瞬间抑制边缘手指外翻，并在 0.3 秒内平滑舒展为自然伸直状态。","WristBridge/FingerRelaxEnabled");
+        Number(wrist,"左手视野外手掌旋转微调","度；沿前臂轴旋转左手待机朝向，适配不同绑带佩戴角度。默认 0°。","WristBridge/LeftRollDeg",-180,180,5,1);
+        Number(wrist,"右手视野外手掌旋转微调","度；沿前臂轴旋转右手待机朝向，适配不同绑带佩戴角度。默认 0°。","WristBridge/RightRollDeg",-180,180,5,1);
+        Section(wrist,"VRChat / OVR 快捷手势增强");
+        Toggle(wrist,"右手连续握拳 3 次 → 呼出 / 隐藏 OVR Toolkit","在限定时间内连续握拳 3 次，自动发送双手 Grip 快速双击，打开或收起 OVR Toolkit 窗口。","WristBridge/RightFistOvrToggle");
+        Number(wrist,"三连握拳识别窗口","毫秒；默认 3000（3 秒内完成 3 次握拳生效，超时自动清零防误触）。","WristBridge/TripleFistWindowMs",1000,5000,500,0);
+        Toggle(wrist,"左手握拳 → OVRAS 空间高度拖拽（左 Y 键）","左手握拳按住左控制器 Y 键，配合 OVR Advanced Settings 左手空间拖拽上下拉高 / 拉低视角；未装 OVRAS 可关闭。","WristBridge/LeftFistSpaceDrag");
+        Toggle(wrist,"右手捏合 1 秒 → VRChat 全身追踪延时校准","在 VRChat 点开全身校准后，右手拇指与食指捏合保持 1 秒启动倒计时，倒计时结束自动双按左右扳机确认校准。","WristBridge/RightPinchCalibTimer");
+        Number(wrist,"摆 T 姿势校准倒计时","秒；默认 5 秒，留足时间张开双臂摆好标准 T 姿势。","WristBridge/CalibDelaySec",2,10,1,0);
 
         var gestures=Page("手势与射线","✋");
         Section(gestures,"左手 · 打开 Dashboard");
@@ -404,22 +429,28 @@ sealed class ControlPanel : Form {
     }
     public void SelfTest(string output) {
         if(fields.Count!=Profile.Defaults.Count) throw new Exception("Missing controls");
-        if(pages.Count!=3) throw new Exception("Expected exactly three pages: gestures, smoothing, desktop");
+        if(pages.Count!=4) throw new Exception("Expected exactly four pages: wrist fusion, gestures, smoothing, desktop");
         string target=Path.Combine(directory,"codex-controls.ini");
         if(File.Exists(target)) throw new Exception("Opening panel unexpectedly wrote settings");
         if(Profile.Defaults.Keys.Any(k=>Profile.Obsolete.Any(o=>k.StartsWith(o)))) throw new Exception("Removed feature still has defaults");
         if(Parents.Any(p=>!fields.ContainsKey(p.Key)||!(fields[p.Value] is CheckBox))) throw new Exception("Dependency refers to a missing switch");
         if(((NumericUpDown)fields["Controls/LeftHoldMs"]).Value!=1000) throw new Exception("Left hold changed");
-        if(!On("Controls/Enabled")) throw new Exception("Master switch should start on");
+        if(!On("Controls/Enabled")||!On("WristBridge/Enabled")) throw new Exception("Master and wrist fusion switches should start on");
         if(On("DesktopStream/Enabled")||rows["DesktopStream/TargetMbps"].Enabled) throw new Exception("Desktop override must default off and disable its bitrate");
-        // Dependencies: child rows follow their parent switch; master switch pauses gesture and smoothing pages only.
+        // Dependencies: child rows follow their parent switch; master switch pauses hand/wrist/gesture/smoothing pages only.
+        ((CheckBox)fields["WristBridge/Enabled"]).Checked=false;
+        if(rows["WristBridge/OpticalWeightPercent"].Enabled||rows["WristBridge/FingerRelaxEnabled"].Enabled||!rows["WristBridge/RightFistOvrToggle"].Enabled) throw new Exception("Wrist fusion children should follow WristBridge/Enabled only");
+        ((CheckBox)fields["WristBridge/Enabled"]).Checked=true;
+        ((CheckBox)fields["WristBridge/RightFistOvrToggle"]).Checked=false;
+        if(rows["WristBridge/TripleFistWindowMs"].Enabled) throw new Exception("Triple fist window should follow RightFistOvrToggle");
+        ((CheckBox)fields["WristBridge/RightFistOvrToggle"]).Checked=true;
         ((CheckBox)fields["Controls/LeftDashboard"]).Checked=false;
         if(rows["Controls/LeftHoldMs"].Enabled||!rows["Controls/RightTrigger"].Enabled) throw new Exception("Left hold should follow the Dashboard switch only");
         ((CheckBox)fields["Controls/LeftDashboard"]).Checked=true;
         ((CheckBox)fields["Controls/Enabled"]).Checked=false;
-        if(rows["Controls/RightTrigger"].Enabled||rows["HandFilter/Enabled"].Enabled||!rows["DesktopStream/Enabled"].Enabled) throw new Exception("Master switch should pause hand settings only");
+        if(rows["WristBridge/Enabled"].Enabled||rows["Controls/RightTrigger"].Enabled||rows["HandFilter/Enabled"].Enabled||!rows["DesktopStream/Enabled"].Enabled) throw new Exception("Master switch should pause hand and wrist settings only");
         ((CheckBox)fields["Controls/Enabled"]).Checked=true;
-        if(!rows["Controls/LeftHoldMs"].Enabled) throw new Exception("Rows not re-enabled");
+        if(!rows["Controls/LeftHoldMs"].Enabled||!rows["WristBridge/OpticalWeightPercent"].Enabled) throw new Exception("Rows not re-enabled");
         dirty=false; saveTimer.Stop();
         ((CheckBox)fields["DesktopStream/Enabled"]).Checked=true;
         if(!rows["DesktopStream/TargetMbps"].Enabled) throw new Exception("Bitrate not enabled with override");
