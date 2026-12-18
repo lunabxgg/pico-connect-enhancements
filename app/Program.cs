@@ -259,7 +259,7 @@ sealed class SetupWindow : Form {
         install.Enabled=ready;
         // 4. Use
         useStep.Set(isInstalled?StepState.Active:StepState.Pending,
-            "① 启动 PICO 互联连接头显，打开“手势追踪”（佩戴手腕追踪器时一并连接全身追踪）\n② 启动 SteamVR，放下手柄、抬起双手即可体验手腕追踪与裸手融合\n右手 3 秒握拳 3 次开关 OVR；左手握拳空间拖拽；右手捏住 1 秒启动 5 秒全身校准。");
+            "① 启动 PICO 互联连接头显，打开“手势追踪”（佩戴手腕追踪器时一并连接全身追踪）\n② 启动 SteamVR，放下手柄、抬起双手即可体验手腕追踪与裸手融合\n右手 3 秒握拳 3 次开关 OVR；左手握拳空间拖拽；双手均已开启捏合防偏移。");
         launchPico.Enabled=isInstalled&&!working&&PicoExe()!=null&&!busy.Contains("PICO 互联");
         openPanel.Enabled=isInstalled&&!working;
         remove.Visible=installed!=null;remove.Enabled=!working;

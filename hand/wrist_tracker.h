@@ -7,7 +7,7 @@
 // 3. Out-of-FOV palm rotation locked to 60s mirror-verified standby pose + optional roll trim.
 // 4. Auto-captures native 31-bone open/straight 5-finger skeleton after 800ms stable tracking;
 //    damps >50deg edge spikes, looks back 70ms on loss, and relaxes over 300ms (150ms return).
-// 5. Independent toggles for Right 3x-fist OVR toggle, Left-fist OVRAS space drag, & Right 1s-pinch FBT calib.
+// 5. Independent toggles for Right 3x-fist OVR toggle & Left-fist OVRAS space drag.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,8 +27,6 @@ struct Config {
     bool rightFistOvrToggle = true;
     uint64_t tripleFistWindowMs = 3000; // [1000, 5000]
     bool leftFistSpaceDrag = true;
-    bool rightPinchCalibTimer = true;
-    uint64_t calibCountdownMs = 5000;   // [2000, 10000]
     bool operator==(const Config& b) const {
         return enabled == b.enabled &&
             std::abs(opticalWeight - b.opticalWeight) < 1e-6 &&
@@ -37,9 +35,7 @@ struct Config {
             rightOutOfFovRollDeg == b.rightOutOfFovRollDeg &&
             rightFistOvrToggle == b.rightFistOvrToggle &&
             tripleFistWindowMs == b.tripleFistWindowMs &&
-            leftFistSpaceDrag == b.leftFistSpaceDrag &&
-            rightPinchCalibTimer == b.rightPinchCalibTimer &&
-            calibCountdownMs == b.calibCountdownMs;
+            leftFistSpaceDrag == b.leftFistSpaceDrag;
     }
 };
 
@@ -48,7 +44,6 @@ inline Config sanitize(Config c) {
     c.leftOutOfFovRollDeg = std::clamp(c.leftOutOfFovRollDeg, -180.0, 180.0);
     c.rightOutOfFovRollDeg = std::clamp(c.rightOutOfFovRollDeg, -180.0, 180.0);
     c.tripleFistWindowMs = std::clamp<uint64_t>(c.tripleFistWindowMs, 1000, 5000);
-    c.calibCountdownMs = std::clamp<uint64_t>(c.calibCountdownMs, 2000, 10000);
     return c;
 }
 
@@ -216,19 +211,12 @@ class Bridge {
     Config config{};
     SideState sides[2]{}; // 0=Left, 1=Right
 
-    // Right-hand 3x fist within 5s -> exclusive OVR double-tap double-grip sequence
+    // Right-hand 3x fist within window -> exclusive OVR double-tap double-grip sequence
     bool prevRightFistDown = false;
     uint64_t rightFistTimes[3]{};
     int rightFistCount = 0;
     uint64_t dualGripSeqStartMs = 0;
     uint64_t dualGripCooldownUntilMs = 0;
-
-    // Right-hand index+thumb pinch held 1.0s -> 5.0s countdown -> dual-trigger pulse
-    uint64_t rightPinchSinceMs = 0;
-    bool rightPinchArmedFired = false;
-    uint64_t calibTriggerAtMs = 0;
-    uint64_t dualTriggerPulseUntilMs = 0;
-    uint64_t calibCooldownUntilMs = 0;
 
     static constexpr uint64_t WristFreshMs = 300;
     static constexpr double MinCalibDistanceM = 0.10;
@@ -256,11 +244,6 @@ class Bridge {
     static constexpr uint64_t GripTapGapMs = 90;
     static constexpr uint64_t GripSeqTotalMs = GripLeadOffMs + GripTapOnMs + GripTapGapMs + GripTapOnMs;
     static constexpr uint64_t DualGripCooldownMs = 1200;
-
-    static constexpr uint64_t PinchHoldTriggerMs = 1000;
-    static constexpr uint64_t CalibCountdownMs = 5000;
-    static constexpr uint64_t DualTriggerPulseMs = 250;
-    static constexpr uint64_t CalibCooldownMs = 3000;
 
     void log(const char* s) { if (logger) logger->Log(s); }
 
@@ -313,9 +296,7 @@ public:
         prevRightFistDown = false;
         rightFistCount = 0;
         dualGripSeqStartMs = dualGripCooldownUntilMs = 0;
-        rightPinchSinceMs = 0; rightPinchArmedFired = false;
-        calibTriggerAtMs = dualTriggerPulseUntilMs = calibCooldownUntilMs = 0;
-        log("[wrist-bridge] initialized (v11: configurable wrist+optical fusion, open-finger relaxation, OVR/OVRAS/FBT gestures)");
+        log("[wrist-bridge] initialized (v12: symmetrical stabilization, wrist+optical fusion, open-finger relaxation, OVR/OVRAS gestures)");
     }
 
     void configure(const Config& raw) {
@@ -340,11 +321,6 @@ public:
         if (!c.rightFistOvrToggle) {
             prevRightFistDown = false;
             rightFistCount = 0;
-        }
-        if (!c.rightPinchCalibTimer) {
-            rightPinchSinceMs = 0;
-            rightPinchArmedFired = false;
-            calibTriggerAtMs = 0;
         }
         config = c;
     }
@@ -390,33 +366,6 @@ public:
 
     void resetRightFist() { prevRightFistDown = false; }
 
-    void onRightPinch(bool pinchDown, uint64_t now) {
-        if (!config.rightPinchCalibTimer || !pinchDown) {
-            rightPinchSinceMs = 0;
-            rightPinchArmedFired = false;
-            return;
-        }
-        if (rightPinchArmedFired || calibTriggerAtMs > 0 || now < calibCooldownUntilMs) return;
-        if (rightPinchSinceMs == 0) { rightPinchSinceMs = now; return; }
-        if (now >= rightPinchSinceMs && (now - rightPinchSinceMs) >= PinchHoldTriggerMs) {
-            rightPinchArmedFired = true;
-            calibTriggerAtMs = now + config.calibCountdownMs;
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "[wrist-bridge] right index+thumb pinch held 1.0s -> %.1fs FBT calibration countdown started",
-                double(config.calibCountdownMs) / 1000.0);
-            log(buf);
-        }
-    }
-
-    void tickGestures(uint64_t now) {
-        if (calibTriggerAtMs > 0 && now >= calibTriggerAtMs) {
-            calibTriggerAtMs = 0;
-            dualTriggerPulseUntilMs = now + DualTriggerPulseMs;
-            calibCooldownUntilMs = now + CalibCooldownMs;
-            log("[wrist-bridge] 5s countdown elapsed -> firing double-trigger FBT calibration pulse (250ms)");
-        }
-    }
-
     bool isDualGripSequenceRunning(uint64_t now) const {
         return dualGripSeqStartMs > 0 && now >= dualGripSeqStartMs && (now - dualGripSeqStartMs) < GripSeqTotalMs;
     }
@@ -430,9 +379,6 @@ public:
         if (dt < GripTapOnMs + GripTapGapMs) return false;
         return dt < GripTapOnMs + GripTapGapMs + GripTapOnMs;
     }
-
-    bool isDualTriggerPulseActive(uint64_t now) const { return dualTriggerPulseUntilMs > now; }
-    bool isCalibCountdownActive(uint64_t now) const { return calibTriggerAtMs > now; }
 
     bool isOpticalLost(int sideIdx) const {
         if (!config.enabled) return false;

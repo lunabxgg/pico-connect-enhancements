@@ -106,8 +106,6 @@ static void wristBridgeConfigTests() {
     testWristConfig.leftFistSpaceDrag=true;
     testWristConfig.rightFistOvrToggle=true;
     testWristConfig.tripleFistWindowMs=3000;
-    testWristConfig.rightPinchCalibTimer=true;
-    testWristConfig.calibCountdownMs=4000;
     Harness h;
     engine.record(1,"/input/y/click",18,Kind::Boolean);
     engine.record(1,"/input/y/touch",19,Kind::Boolean);
@@ -127,14 +125,23 @@ static void wristBridgeConfigTests() {
     check(h.input.scalars[12]==0&&h.input.scalars[22]==0,"OVR double-tap lead-off clears both grips");
     h.frame(2,h.open,60);
     check(h.input.scalars[12]==1&&h.input.scalars[22]==1,"OVR double-tap pulses BOTH left and right grips");
-    gestureTestNow+=1500; h.arm(2);
-    // Right pinch held 1s -> fires 250ms dual-trigger after configured 4s countdown
-    h.hold(2,h.pinch,1020); h.arm(2);
-    check(h.input.scalars[10]==0&&h.input.scalars[20]==0,"dual trigger not yet fired during countdown");
-    gestureTestNow+=4010; engine.pose(1,h.pose); engine.pose(2,h.pose); engine.tick();
-    check(h.input.scalars[10]==1&&h.input.scalars[20]==1,"configured FBT countdown fires simultaneous left+right trigger");
     engine.stop();
-    testWristConfig=wristtracker::Config{};
+    // Symmetrical left-hand pinch click stabilization test
+    testFilterConfig.enabled=false; testLiveControls=LiveControls{}; testWristConfig.enabled=false;
+    {
+        RayHarness lh;
+        lh.pose=validRayPose(0,0);
+        engine.submitPose(1,lh.pose,&lh.host);
+        engine.skeleton(13,VRSkeletalMotionRange_WithoutController,lh.open.data(),31);
+        gestureTestNow+=20;
+        lh.pose=validRayPose(.01,0);
+        engine.submitPose(1,lh.pose,&lh.host);
+        engine.skeleton(13,VRSkeletalMotionRange_WithoutController,lh.pinch.data(),31);
+        check(lh.host.last.vecPosition[0]==0,"left pinch anchors to pre-pinch onset pose symmetrically with right hand");
+        check(lh.log.contains("[codex-click] left pinch anchored"),"left anchor logged");
+        engine.stop();
+    }
+    testFilterConfig=handfilter::Config{}; testWristConfig=wristtracker::Config{};
 }
 static void smoke(const wchar_t* path) {
     HMODULE dll=LoadLibraryExW(path,nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -149,6 +156,6 @@ static void smoke(const wchar_t* path) {
     error=0; check(factory("CodexUnknownInterface_999",&error)==nullptr,"unsupported interface forwarded correctly");
 }
 int wmain(int argc,wchar_t** argv) {
-    try { testWristConfig.enabled=false; testWristConfig.leftFistSpaceDrag=false; testWristConfig.rightFistOvrToggle=false; testWristConfig.rightPinchCalibTimer=false; timingTests(); engineTests(); handRayTests(); rayEngineTests(); clickStabilizerUnitTests(); clickStabilizerEngineTests(); wholeHandTests(); handFilterTests(); handFilterIntegrationTests(); liveControlsTests(); palmGestureTests(); interfaceRoutingTests(); wristBridgeConfigTests(); if(argc==2) smoke(argv[1]); std::cout<<"PASS: "<<checks<<" checks\n"; return 0; }
+    try { testWristConfig.enabled=false; testWristConfig.leftFistSpaceDrag=false; testWristConfig.rightFistOvrToggle=false; timingTests(); engineTests(); handRayTests(); rayEngineTests(); clickStabilizerUnitTests(); clickStabilizerEngineTests(); wholeHandTests(); handFilterTests(); handFilterIntegrationTests(); liveControlsTests(); palmGestureTests(); interfaceRoutingTests(); wristBridgeConfigTests(); if(argc==2) smoke(argv[1]); std::cout<<"PASS: "<<checks<<" checks\n"; return 0; }
     catch(const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<" (Win32="<<GetLastError()<<")\n"; return 1; }
 }

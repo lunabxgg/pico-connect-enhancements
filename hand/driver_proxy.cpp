@@ -79,9 +79,6 @@ static wristtracker::Config readWristConfig(bool masterEnabled) {
     c.rightFistOvrToggle = ini.flag(L"WristBridge", L"RightFistOvrToggle", c.rightFistOvrToggle);
     c.tripleFistWindowMs = uint64_t(ini.number(L"WristBridge", L"TripleFistWindowMs", double(c.tripleFistWindowMs), 1000.0, 5000.0));
     c.leftFistSpaceDrag = ini.flag(L"WristBridge", L"LeftFistSpaceDrag", c.leftFistSpaceDrag);
-    c.rightPinchCalibTimer = ini.flag(L"WristBridge", L"RightPinchCalibTimer", c.rightPinchCalibTimer);
-    double calibSec = ini.number(L"WristBridge", L"CalibDelaySec", double(c.calibCountdownMs) / 1000.0, 2.0, 10.0);
-    c.calibCountdownMs = uint64_t(std::llround(calibSec * 1000.0));
 #endif
     c = wristtracker::sanitize(c);
     if (!masterEnabled) {
@@ -89,7 +86,6 @@ static wristtracker::Config readWristConfig(bool masterEnabled) {
         c.fingerRelaxEnabled = false;
         c.rightFistOvrToggle = false;
         c.leftFistSpaceDrag = false;
-        c.rightPinchCalibTimer = false;
     }
     return c;
 }
@@ -108,7 +104,7 @@ struct Hand {
     bool filterAnnounced=false;
     Side side=Side::Unknown;
     bool poseValid=false, systemOut=false, gripOut=false, triggerOut=false, yOut=false;
-    bool gestureGrip=false, gestureTrigger=false;
+    bool gestureGrip=false, gestureTrigger=false, leftStabPinch=false;
     bool nativeSystem=false,nativeSystemTouch=false;
     uint64_t poseTime=0, skeletonTime=0, withoutTime=0, lastStatus=0;
     Handle system=0, systemTouch=0, grip=0, gripClick=0, gripTouch=0;
@@ -138,7 +134,10 @@ class GestureEngine {
     uint64_t lastConfigRead=0,lastStatusWrite=0;
     double pitch() const { return controls.enabled&&controls.tiltEnabled?controls.tiltDegrees:0; }
     static bool isHand(const Hand& h) { return h.side==Side::Left||h.side==Side::Right; }
-    bool stabilizing() const { return controls.enabled&&controls.rightTrigger&&controls.clickStabilize; }
+    bool stabilizing(Side side) const {
+        if (!controls.enabled || !controls.clickStabilize) return false;
+        return side==Side::Right ? controls.rightTrigger : (side==Side::Left);
+    }
     bool fresh(const Hand& h,uint64_t now) const { return h.poseValid && now-h.poseTime<=300; }
     void log(const char* text) { if (logger) logger->Log(text); }
     void logFilterConfig() {
@@ -189,7 +188,7 @@ class GestureEngine {
         if(!poseHost||!h.havePose||h.deviceIndex==k_unTrackedDeviceIndexInvalid||!isHand(h)) return;
         auto out=h.latestPose;
         if(!fresh(h,now)) { out.poseIsValid=false; h.stab.reset(); }
-        if(h.side==Side::Right) out=h.stab.apply(out,now);
+        out=h.stab.apply(out,now);
         h.poseDirty=h.stab.active();
         out.poseTimeOffset-=double(now-h.poseTime)/1000;
         poseHost->TrackedDevicePoseUpdated(h.deviceIndex,out,sizeof(out));
@@ -236,10 +235,9 @@ class GestureEngine {
         if (!isHand(h)) return;
         bool seqRunning=!stopping&&controls.enabled&&wristBridge.isDualGripSequenceRunning(now);
         bool dualGrip=!stopping&&controls.enabled&&wristBridge.isDualGripPulseActive(now);
-        bool dualTrig=!stopping&&controls.enabled&&wristBridge.isDualTriggerPulseActive(now);
         bool gripVal = seqRunning ? dualGrip : ((h.side==Side::Right&&h.gestureGrip)&&!stopping);
         grip(h, gripVal);
-        trigger(h,((h.side==Side::Right&&h.gestureTrigger)||dualTrig)&&!stopping);
+        trigger(h,(h.side==Side::Right&&h.gestureTrigger)&&!stopping);
     }
     void yButton(Hand& h,bool down) {
         if ((!h.yClick&&!h.yTouch)||h.yOut==down) return;
@@ -255,7 +253,7 @@ class GestureEngine {
         }
     }
     void release(Hand& h) {
-        h.gestureGrip=false; h.gestureTrigger=false;
+        h.gestureGrip=false; h.gestureTrigger=false; h.leftStabPinch=false;
         system(h,false); grip(h,false); yButton(h,false); h.fist.reset(); h.pinch.reset(); h.palmGate.reset();
         trigger(h,false);
         if(h.stab.active()) { h.stab.cancel(); h.poseDirty=true; } // next publish returns the live pose
@@ -270,7 +268,7 @@ public:
         poseInput=pi; rayProperties=rp; poseHost=ph;
         filterConfig=readFilterConfig();
         controls=readLiveControls(filterConfig); lastConfigRead=lastStatusWrite=gestureNow();
-        log("[codex-gestures] v26 loaded: live control panel & wrist-tracker fusion settings enabled; codex-controls.ini refreshes every second");
+        log("[codex-gestures] v27 loaded: symmetrical stabilization & wrist-tracker fusion enabled; codex-controls.ini refreshes every second");
         logFilterConfig();
         wristConfig=readWristConfig(controls.enabled);
         wristBridge.init(l);
@@ -359,8 +357,21 @@ public:
             }
             float dotUp=0;std::array<gestures::Vec,26> model{};
             gestures::IndexPinchGeometry geometry;
-            bool valid=controls.leftDashboard&&result==VRInputError_None&&fresh(h,now)&&h.havePose&&
-                gestures::indexPinchGeometry(bones,count,geometry,&model)&&gestures::leftPalmUpDot(model,h.rawPose,dotUp);
+            bool geomOk=result==VRInputError_None&&fresh(h,now)&&h.havePose&&
+                gestures::indexPinchGeometry(bones,count,geometry,&model);
+            if(stabilizing(Side::Left)) {
+                if(geomOk&&geometry.indexDistance>=clickstab::OnsetDistance) h.stab.onsetTime=now;
+                bool pinchDown=geomOk&&(h.leftStabPinch?geometry.indexDistance<0.35f:geometry.indexDistance<=0.25f);
+                if(pinchDown&&!h.leftStabPinch&&h.stab.press(now)) {
+                    publishHandPose(h,now);
+                    char line[160]; std::snprintf(line,sizeof(line),"[codex-click] left pinch anchored to pose %llums before press",(unsigned long long)h.stab.lastAnchorAgeMs); log(line);
+                }
+                if(!pinchDown&&h.leftStabPinch) h.stab.release(now);
+                h.leftStabPinch=pinchDown;
+            } else {
+                h.leftStabPinch=false;
+            }
+            bool valid=controls.leftDashboard&&geomOk&&gestures::leftPalmUpDot(model,h.rawPose,dotUp);
             bool wasUp=h.palmGate.up,wasPressing=h.pinch.pressing;
             bool palmUp=h.palmGate.update(dotUp,valid,controls.leftPalmUpAngle);
             // Observe opening even when the palm is down, but start the hold
@@ -376,22 +387,19 @@ public:
             }
         } else {
             gestures::IndexPinchGeometry geometry;
-            bool wantPinch = controls.rightTrigger || wristConfig.rightPinchCalibTimer;
-            bool valid = wantPinch && result==VRInputError_None && fresh(h,now) && gestures::indexPinchGeometry(bones,count,geometry);
+            bool valid = controls.rightTrigger && result==VRInputError_None && fresh(h,now) && gestures::indexPinchGeometry(bones,count,geometry);
             // Onset = last frame the thumb and index were still clearly apart.
-            if(controls.rightTrigger && valid && geometry.indexDistance>=clickstab::OnsetDistance) h.stab.onsetTime=now;
+            if(valid && geometry.indexDistance>=clickstab::OnsetDistance) h.stab.onsetTime=now;
             bool wasHeld = h.gestureTrigger;
             h.pinch.update(geometry,now,valid,0,false,gestures::RelaxedIndex);
-            bool pinchClosed = valid && h.pinch.held;
-            bool trigDown = controls.rightTrigger && pinchClosed;
-            if(trigDown && !wasHeld && stabilizing() && h.stab.press(now)) {
+            bool trigDown = valid && h.pinch.held;
+            if(trigDown && !wasHeld && stabilizing(Side::Right) && h.stab.press(now)) {
                 // Publish the anchored pose before the button so the press lands on it.
                 publishHandPose(h,now);
                 char line[160]; std::snprintf(line,sizeof(line),"[codex-click] right pinch anchored to pose %llums before press",(unsigned long long)h.stab.lastAnchorAgeMs); log(line);
             }
             if(!trigDown && wasHeld) h.stab.release(now);
             h.gestureTrigger = trigDown;
-            wristBridge.onRightPinch(pinchClosed, now);
             syncButtons(h,now);
         }
         if (h.side==Side::Right) {
@@ -431,7 +439,7 @@ public:
         // a second time for one driver sample.
         if(query&&filterFresh) {
             auto snapshot=handray::rotateWholeHand(h.filter.snapshot(now),pitch());
-            return h.side==Side::Right?h.stab.apply(snapshot,now):snapshot;
+            return h.stab.apply(snapshot,now);
         }
         auto filtered=h.filter.update(effectivePose,now);
         auto adjusted=handray::rotateWholeHand(filtered,pitch());
@@ -444,9 +452,8 @@ public:
             log(h.side==Side::Left?"[codex-hand-filter] processing left hand poses":"[codex-hand-filter] processing right hand poses");
             h.filterAnnounced=true;
         }
-        if(h.side!=Side::Right) return adjusted;
-        if(!stopping) { ensureRay(h); publishRay(h); }
-        if(!valid||!stabilizing()) h.stab.reset();
+        if(h.side==Side::Right&&!stopping) { ensureRay(h); publishRay(h); }
+        if(!valid||!stabilizing(h.side)) h.stab.reset();
         else if(!query) h.stab.record(adjusted,now);
         auto out=h.stab.apply(adjusted,now);
         h.poseDirty=h.stab.active();
@@ -497,7 +504,6 @@ public:
     void tick() {
         std::lock_guard<std::recursive_mutex> guard(mutex);
         uint64_t now=gestureNow();
-        wristBridge.tickGestures(now);
         if(now-lastConfigRead>=1000) {
             lastConfigRead=now;
             auto nextFilter=readFilterConfig();
@@ -512,11 +518,11 @@ public:
                 wristBridge.configure(wristConfig);
                 char line[240];
                 std::snprintf(line,sizeof(line),
-                    "[wrist-bridge] settings applied: fusion=%d opt=%.0f%% fingerRelax=%d roll=(%.1f,%.1f) ovr=%d(%llums) ovras=%d calib=%d(%llums)",
+                    "[wrist-bridge] settings applied: fusion=%d opt=%.0f%% fingerRelax=%d roll=(%.1f,%.1f) ovr=%d(%llums) ovras=%d",
                     wristConfig.enabled?1:0, wristConfig.opticalWeight*100.0, wristConfig.fingerRelaxEnabled?1:0,
                     wristConfig.leftOutOfFovRollDeg, wristConfig.rightOutOfFovRollDeg,
                     wristConfig.rightFistOvrToggle?1:0, (unsigned long long)wristConfig.tripleFistWindowMs,
-                    wristConfig.leftFistSpaceDrag?1:0, wristConfig.rightPinchCalibTimer?1:0, (unsigned long long)wristConfig.calibCountdownMs);
+                    wristConfig.leftFistSpaceDrag?1:0);
                 log(line);
             }
             bool controlsChanged=!(nextControls==controls),filterChanged=!(nextFilter==filterConfig);
@@ -557,12 +563,12 @@ public:
             if(!controls.enabled) continue;
             if (!fresh(h,now)) { if (h.poseValid) release(h); h.poseValid=false; h.filter.reset(); }
             if (h.side==Side::Left) {
-                if (now-h.skeletonTime>300) {h.fist.reset();yButton(h,false);h.pinch.reset();h.palmGate.reset();}
+                if (now-h.skeletonTime>300) {h.fist.reset();yButton(h,false);h.pinch.reset();h.palmGate.reset();h.leftStabPinch=false;}
                 system(h,!stopping&&fresh(h,now)&&h.palmGate.up&&h.pinch.pulseUntil>now);
             }
             if (h.side==Side::Right && now-h.skeletonTime>300) {
                 h.fist.reset(); h.pinch.reset(); h.gestureGrip=false; h.gestureTrigger=false;
-                wristBridge.resetRightFist(); wristBridge.onRightPinch(false, now);
+                wristBridge.resetRightFist();
             }
             syncButtons(h,now);
             int sideIdx = h.side==Side::Left ? 0 : 1;
@@ -573,7 +579,8 @@ public:
                     input->UpdateSkeletonComponent(h.skeletonHandle, VRSkeletalMotionRange_WithController, relaxedBones.data(), 31);
                 }
             }
-            if(h.side==Side::Right) { publishRay(h); if(h.poseDirty) publishHandPose(h,now); }
+            if(h.side==Side::Right) publishRay(h);
+            if(h.poseDirty) publishHandPose(h,now);
         }
     }
     void stop() {
