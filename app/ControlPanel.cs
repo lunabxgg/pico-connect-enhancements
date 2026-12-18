@@ -200,7 +200,7 @@ sealed class ControlPanel : Form {
         Section(wrist,"VRChat / OVR 快捷手势增强");
         Toggle(wrist,"右手连续握拳 3 次 → 呼出 / 隐藏 OVR Toolkit","在限定时间内连续握拳 3 次，自动发送双手 Grip 快速双击，打开或收起 OVR Toolkit 窗口。","WristBridge/RightFistOvrToggle");
         Number(wrist,"三连握拳识别窗口","毫秒；默认 3000（3 秒内完成 3 次握拳生效，超时自动清零防误触）。","WristBridge/TripleFistWindowMs",1000,5000,500,0);
-        Toggle(wrist,"左手握拳 → OVRAS 空间高度拖拽（左 Y 键）","左手握拳按住左控制器 Y 键，配合 OVR Advanced Settings 左手空间拖拽上下拉高 / 拉低视角；未装 OVRAS 可关闭。","WristBridge/LeftFistSpaceDrag");
+        Toggle(wrist,"左手拇指 + 小指接触 → OVRAS 空间高度拖拽（左 Y 键）","按住左 Y 键拖拽上下高度；2 秒内连续触碰 3 次自动触发左 Y 键双击重置空间高度；未装 OVRAS 可关闭。","WristBridge/LeftFistSpaceDrag");
 
         var gestures=Page("手势与射线","✋");
         Section(gestures,"左手 · 打开 Dashboard");

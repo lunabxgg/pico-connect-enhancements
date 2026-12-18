@@ -85,6 +85,30 @@ struct Pinch {
     void reset() { held=false; armed=false; pulseUntil=0; }
 };
 
+struct PinkyPinch {
+    bool down=false, pending=false;
+    uint64_t since=0;
+    void reset() { down=false; pending=false; since=0; }
+    bool update(const vr::VRBoneTransform_t* bones,uint32_t count,uint64_t now) {
+        std::array<Vec,26> p{};
+        std::array<float,4> curls{};
+        if (!fingerCurls(bones,count,curls,&p)) { reset(); return false; }
+        float width=length(p[7]-p[22]);
+        if (!std::isfinite(width)||width<0.025f||width>0.18f) { reset(); return false; }
+        float pinkyDist=length(p[5]-p[25])/width;
+        float indexDist=length(p[5]-p[10])/width;
+        float middleDist=length(p[5]-p[15])/width;
+        if (!std::isfinite(pinkyDist)||!std::isfinite(indexDist)||!std::isfinite(middleDist)) { reset(); return false; }
+        // Pinky must lead index & middle (ring finger may naturally co-bend with pinky).
+        bool pinkyLeads=pinkyDist<=std::min(indexDist,middleDist)+0.04f;
+        bool next=down?(pinkyDist<0.40f&&pinkyLeads):(pinkyDist<=0.28f&&pinkyLeads);
+        if (next==down) { pending=false; return down; }
+        if (!pending) { pending=true; since=now; }
+        if (now-since>=(next?0u:20u)) { down=next; pending=false; }
+        return down;
+    }
+};
+
 struct IndexPinchGeometry {
     float indexDistance=1, otherDistance=0;
     bool fist=false;

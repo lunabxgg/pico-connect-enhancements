@@ -19,7 +19,7 @@
 - ⚖️ **双手同步防抖与捏合防偏移**：左右手均同步启用 One Euro 自适应防抖与**捏合点击防偏移**，消除“右手稳、左手晃”的割裂感，轻点不偏、拖拽顺滑。
 - 🖥️ **无手柄联动 OVR Toolkit 与 OVRAS 空间拖拽**：
   - **右手 3 秒内连续握拳 3 次** → 自动触发双手 Grip 快速双击，随时呼出或隐藏 **OVR Toolkit** 窗口。
-  - **左手握拳上下移动** → 映射左控制器 `Y` 键，直接驱动 **OVR Advanced Settings** 空间高度拉高与拉低（双击握拳可复位高度）。
+  - **左手大拇指 + 小指指尖接触并上下移动** → 按住左控制器 `Y` 键，直接驱动 **OVR Advanced Settings** 空间高度拉高与拉低，避免左手握拳误触；**2 秒内连续触碰 3 次**自动触发左 `Y` 键快速双击，一键重置空间高度。
 - ⚙️ **全功能独立通用开关，1 秒实时热更新**：所有融合参数与快捷手势均可在控制面板独立启停（未佩戴追踪器或未安装 OVRAS 的玩家也可按需开关），无需重启 SteamVR。同时完整保留原版 **VRChat 射线交互修复、桌面串流码率调节、一键卸载还原与 PICO 互联更新后一键修复**。
 
 | 手腕追踪融合（上半部） | VRChat / OVR 快捷手势（下半部） |
@@ -62,7 +62,8 @@
 | **右手** | 四指弯曲握拳 | **右 Grip（抓取）** | 抓取物品 |
 | **右手** | **3 秒内连续握拳 3 次** | **呼出 / 隐藏 OVR Toolkit** | 免手柄随时开关 OVR 桌面悬浮窗 |
 | **左手** | 掌心朝上 + 拇指食指捏合 1 秒 | **打开 / 关闭 SteamVR 菜单** | 呼出 SteamVR Dashboard（已同步开启防偏移） |
-| **左手** | **握拳并上下移动手臂** | **按住左控制器 `Y` 键** | **OVR Advanced Settings 空间高度拉高 / 拉低** |
+| **左手** | **大拇指 + 小指接触并上下移动** | **按住左控制器 `Y` 键** | **OVR Advanced Settings 空间高度拉高 / 拉低** |
+| **左手** | **大拇指 + 小指 2 秒内连碰 3 次** | **自动发送左 `Y` 键快速双击** | **OVR Advanced Settings 一键重置空间高度** |
 
 ---
 
@@ -70,9 +71,10 @@
 
 1. **OVR Toolkit 窗口开关**：
    - OVR Toolkit 默认使用“快速双击双手 Grip”切换窗口编辑模式。只要在头显视野内用 **右手 3 秒内握拳 3 次**，即可一键呼出 OVR 窗口；再握拳 3 次即可隐藏。
-2. **OVR Advanced Settings（OVRAS）高度拖拽**：
-   - 在 SteamVR 的 OVRAS → `Bindings（按键绑定）` → `Motion` 中，确认 **Left Hand Space Drag** 绑定在左控制器的 **`Y` 键**（若还绑定了 Reset Height 双击，快速握拳两次即可复原高度）。
-   - *注：如果你没有安装 OVRAS，可在控制面板关闭「左手握拳 → OVRAS 空间高度拖拽」，避免触碰游戏内的 Y 键功能。*
+2. **OVR Advanced Settings（OVRAS）高度拖拽与重置**：
+   - 在 SteamVR 的 OVRAS → `Bindings（按键绑定）` → `Motion` 中，为左控制器的 **`Y` 键**分别添加两个独立的「当作按钮使用」项：第一项单击绑定 **Left Hand Space Drag**，第二项双击绑定 **Reset Offsets**（注意不要把单击和双击合在同一个按钮块里，否则按住拖拽会失效）。
+   - 使用时，**左手大拇指与小指指尖相触按住**即可上下拖拽空间高度；**2 秒内轻触 3 次**即可自动触发双击一键复位。
+   - *注：如果你没有安装 OVRAS，可在控制面板关闭「左手拇指 + 小指接触 → OVRAS 空间高度拖拽」，避免触碰游戏内的 Y 键功能。*
 3. **VRChat 全身追踪校准**：
    - 进入 VRChat 全身校准模式并摆好校准姿势后，**右手食指与拇指轻捏一下**即可触发确认完成校准。
 4. **手腕绑带角度微调**：
@@ -138,5 +140,5 @@ Designed for VRChat / SteamVR players who wear **PICO Motion Trackers on their w
 - **Symmetrical Both-Hand Stabilization:** Both Left and Right hands now share One Euro adaptive smoothing and pinch click-drift stabilization for consistent stability on both hands.
 - **Controller-Free VRChat / OVR Gesture Macros (Individually Toggleable):**
   - **Right-hand 3× fist within 3s:** Double-taps Left+Right Grip to toggle **OVR Toolkit**.
-  - **Left-hand fist:** Holds Left `Y` (`/input/y/click`) for **OVR Advanced Settings** Space Drag.
+  - **Left-hand thumb + pinky contact:** Holds Left `Y` (`/input/y/click`) for **OVR Advanced Settings** Space Drag; tapping 3× within 2s sends a crisp Left `Y` double-tap to reset space offsets.
 - Retains full one-click uninstall (restoring backed-up PICO originals) and one-click repair after PICO Connect updates. Builds out-of-the-box with `Build-All.ps1` using Visual Studio 2022 Build Tools (`cl.exe`) or MinGW-w64 (`g++.exe`).

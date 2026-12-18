@@ -109,12 +109,24 @@ static void wristBridgeConfigTests() {
     Harness h;
     engine.record(1,"/input/y/click",18,Kind::Boolean);
     engine.record(1,"/input/y/touch",19,Kind::Boolean);
-    // Left fist -> Y button when leftFistSpaceDrag is on
+    // Left thumb+pinky contact -> Y button when leftFistSpaceDrag is on (fist must NOT trigger!)
     h.arm(1); h.frame(1,h.four,10);
-    check(h.input.booleans[18]&&h.input.booleans[19],"left fist presses /input/y for OVRAS space drag");
+    check(!h.input.booleans[18]&&!h.input.booleans[19],"left fist does NOT accidentally trigger /input/y");
+    auto pinkyContact=fingerContact(3);
+    h.frame(1,pinkyContact,10);
+    check(h.input.booleans[18]&&h.input.booleans[19],"left thumb+pinky contact presses /input/y for OVRAS space drag");
+    // Tap thumb+pinky 3x within 2s -> exclusive Left Y double-tap sequence (40ms OFF -> 80ms ON -> 80ms OFF -> 80ms ON)
+    h.hold(1,h.open,30);
+    h.frame(1,pinkyContact,400); h.hold(1,h.open,30);
+    h.frame(1,pinkyContact,400);
+    check(!h.input.booleans[18],"3x left thumb+pinky within 2s starts 40ms lead-off");
+    h.frame(1,h.open,50); check(h.input.booleans[18],"Left Y double-tap pulse #1 ON");
+    h.frame(1,h.open,80); check(!h.input.booleans[18],"Left Y double-tap gap OFF");
+    h.frame(1,h.open,80); check(h.input.booleans[18],"Left Y double-tap pulse #2 ON");
+    h.frame(1,h.open,80); check(!h.input.booleans[18],"Left Y double-tap ends OFF");
     // Hot-disable leftFistSpaceDrag -> releases /input/y immediately
     testWristConfig.leftFistSpaceDrag=false;
-    gestureTestNow+=1000; h.frame(1,h.four,10);
+    gestureTestNow+=1000; h.frame(1,pinkyContact,10);
     check(!h.input.booleans[18]&&!h.input.booleans[19],"disabling leftFistSpaceDrag releases /input/y");
     // Right 3x fist within 3s -> triggers dual grip double-tap sequence
     h.arm(2);

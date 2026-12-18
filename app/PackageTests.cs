@@ -19,6 +19,8 @@ static class PackageTests {
         try{
             byte[] original=File.ReadAllBytes(driverFile),sdk=File.ReadAllBytes(sdkFile);
             Check(Payload.Hash(original)==Payload.OriginalDriverHash,"real pristine driver fixture");Check(Payload.Hash(sdk)==Payload.OriginalSdkHash,"real pristine SDK fixture");
+            Check(PeImage.Parse(Payload.Hand).Exports().Contains(PeImage.DriverExport),"embedded hand proxy exports exact HmdDriverFactory symbol");
+            Check(PeImage.Parse(Payload.Desktop).Exports().SequenceEqual(new[]{PeImage.SdkExport}),"embedded desktop proxy exports exact unquoted PICO SDK Create symbol");
             Check(Payload.Hash(Payload.PatchDriver(original))==Payload.PatchedDriverHash,"VRChat patch matches verified build");
             Check(Payload.Hash(Payload.RecoverDriver(Payload.PatchDriver(original)))==Payload.OriginalDriverHash,"recover pristine original");
             string root=Fixture(run,"PICO 测试目录 with spaces",original,sdk),home=Path.Combine(run,"独立应用");var engine=new Installer(home,true);

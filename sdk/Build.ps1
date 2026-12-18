@@ -36,7 +36,8 @@ try {
             throw 'Neither MinGW-w64 g++ nor Visual C++ x64 Build Tools (cl.exe) was found.'
         }
         $prefix = if ($vcvars) { "call `"$vcvars`" >nul && " } else { "" }
-        cmd.exe /c "${prefix}cl.exe /nologo /std:c++17 /EHsc /utf-8 /O2 /MT /LD desktop_proxy.cpp /Fe:ps_pico_connect_external_sdk.dll /link /INCREMENTAL:NO /DEF:exports.def bcrypt.lib shell32.lib"
+        $sdkExport = '?Create@PICOConnectExternalInterface@ps_pico_connect@@SA?AV?$shared_ptr@VPICOConnectExternalInterface@ps_pico_connect@@@std@@PEAVPICOConnectExternalCallback@2@@Z'
+        cmd.exe /c "${prefix}cl.exe /nologo /std:c++17 /EHsc /utf-8 /O2 /MT /LD desktop_proxy.cpp /Fe:ps_pico_connect_external_sdk.dll /link /INCREMENTAL:NO /EXPORT:${sdkExport}=ProxyCreate bcrypt.lib shell32.lib"
         if ($LASTEXITCODE -ne 0) { throw 'SDK proxy MSVC build failed' }
         foreach ($source in @('tests')) {
             cmd.exe /c "${prefix}cl.exe /nologo /std:c++17 /EHsc /utf-8 /O2 /MT ${source}.cpp /Fe:${source}.exe /link /INCREMENTAL:NO"

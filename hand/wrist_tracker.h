@@ -218,6 +218,13 @@ class Bridge {
     uint64_t dualGripSeqStartMs = 0;
     uint64_t dualGripCooldownUntilMs = 0;
 
+    // Left-hand 3x thumb+pinky contact within 2s -> exclusive Left Y double-tap (OVRAS Reset Offsets)
+    bool prevLeftPinkyDown = false;
+    uint64_t leftPinkyTimes[3]{};
+    int leftPinkyCount = 0;
+    uint64_t leftYDoubleStartMs = 0;
+    uint64_t leftYDoubleCooldownUntilMs = 0;
+
     static constexpr uint64_t WristFreshMs = 300;
     static constexpr double MinCalibDistanceM = 0.10;
     static constexpr double MaxCalibDistanceM = 0.36;
@@ -244,6 +251,13 @@ class Bridge {
     static constexpr uint64_t GripTapGapMs = 90;
     static constexpr uint64_t GripSeqTotalMs = GripLeadOffMs + GripTapOnMs + GripTapGapMs + GripTapOnMs;
     static constexpr uint64_t DualGripCooldownMs = 1200;
+
+    static constexpr uint64_t LeftPinkyTripleWindowMs = 2000;
+    static constexpr uint64_t LeftYLeadOffMs = 40;
+    static constexpr uint64_t LeftYTapOnMs = 80;
+    static constexpr uint64_t LeftYTapGapMs = 80;
+    static constexpr uint64_t LeftYSeqTotalMs = LeftYLeadOffMs + LeftYTapOnMs + LeftYTapGapMs + LeftYTapOnMs;
+    static constexpr uint64_t LeftYDoubleCooldownMs = 1000;
 
     void log(const char* s) { if (logger) logger->Log(s); }
 
@@ -296,6 +310,9 @@ public:
         prevRightFistDown = false;
         rightFistCount = 0;
         dualGripSeqStartMs = dualGripCooldownUntilMs = 0;
+        prevLeftPinkyDown = false;
+        leftPinkyCount = 0;
+        leftYDoubleStartMs = leftYDoubleCooldownUntilMs = 0;
         log("[wrist-bridge] initialized (v12: symmetrical stabilization, wrist+optical fusion, open-finger relaxation, OVR/OVRAS gestures)");
     }
 
@@ -321,6 +338,11 @@ public:
         if (!c.rightFistOvrToggle) {
             prevRightFistDown = false;
             rightFistCount = 0;
+        }
+        if (!c.leftFistSpaceDrag) {
+            prevLeftPinkyDown = false;
+            leftPinkyCount = 0;
+            leftYDoubleStartMs = 0;
         }
         config = c;
     }
@@ -365,6 +387,51 @@ public:
     }
 
     void resetRightFist() { prevRightFistDown = false; }
+
+    bool onLeftPinky(bool down, uint64_t now) {
+        if (!config.leftFistSpaceDrag) { prevLeftPinkyDown = false; leftPinkyCount = 0; return false; }
+        bool rising = down && !prevLeftPinkyDown;
+        prevLeftPinkyDown = down;
+        if (!rising) return false;
+        if (now < leftYDoubleCooldownUntilMs) return false;
+
+        int kept = 0;
+        for (int i = 0; i < leftPinkyCount; ++i) {
+            if (now >= leftPinkyTimes[i] && (now - leftPinkyTimes[i]) <= LeftPinkyTripleWindowMs)
+                leftPinkyTimes[kept++] = leftPinkyTimes[i];
+        }
+        leftPinkyCount = kept;
+
+        if (leftPinkyCount < 2) {
+            leftPinkyTimes[leftPinkyCount++] = now;
+            char buf[150];
+            std::snprintf(buf, sizeof(buf), "[wrist-bridge] left thumb+pinky #%d/3 (tap 3x within 2s to double-tap Y)", leftPinkyCount);
+            log(buf);
+            return false;
+        }
+
+        leftPinkyCount = 0;
+        leftYDoubleStartMs = now;
+        leftYDoubleCooldownUntilMs = now + LeftYDoubleCooldownMs;
+        log("[wrist-bridge] left thumb+pinky 3x within 2s -> firing Left Y double-tap (OVRAS reset space)");
+        return true;
+    }
+
+    void resetLeftPinky() { prevLeftPinkyDown = false; }
+
+    bool isLeftYDoubleRunning(uint64_t now) const {
+        return leftYDoubleStartMs > 0 && now >= leftYDoubleStartMs && (now - leftYDoubleStartMs) < LeftYSeqTotalMs;
+    }
+
+    bool isLeftYDoublePulseActive(uint64_t now) const {
+        if (!isLeftYDoubleRunning(now)) return false;
+        uint64_t dt = now - leftYDoubleStartMs;
+        if (dt < LeftYLeadOffMs) return false;
+        dt -= LeftYLeadOffMs;
+        if (dt < LeftYTapOnMs) return true;
+        if (dt < LeftYTapOnMs + LeftYTapGapMs) return false;
+        return dt < LeftYTapOnMs + LeftYTapGapMs + LeftYTapOnMs;
+    }
 
     bool isDualGripSequenceRunning(uint64_t now) const {
         return dualGripSeqStartMs > 0 && now >= dualGripSeqStartMs && (now - dualGripSeqStartMs) < GripSeqTotalMs;

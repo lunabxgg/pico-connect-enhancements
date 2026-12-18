@@ -104,12 +104,13 @@ struct Hand {
     bool filterAnnounced=false;
     Side side=Side::Unknown;
     bool poseValid=false, systemOut=false, gripOut=false, triggerOut=false, yOut=false;
-    bool gestureGrip=false, gestureTrigger=false, leftStabPinch=false;
+    bool gestureGrip=false, gestureTrigger=false, gestureY=false, leftStabPinch=false;
     bool nativeSystem=false,nativeSystemTouch=false;
     uint64_t poseTime=0, skeletonTime=0, withoutTime=0, lastStatus=0;
     Handle system=0, systemTouch=0, grip=0, gripClick=0, gripTouch=0;
     Handle trigger=0, triggerClick=0, triggerTouch=0, yClick=0, yTouch=0, skeletonHandle=0;
     gestures::FourFingerGrip fist;
+    gestures::PinkyPinch pinkyPinch;
     gestures::IndexPinch pinch;
     gestures::PalmUpGate palmGate;
     uint64_t lastPalmLog=0;
@@ -238,6 +239,11 @@ class GestureEngine {
         bool gripVal = seqRunning ? dualGrip : ((h.side==Side::Right&&h.gestureGrip)&&!stopping);
         grip(h, gripVal);
         trigger(h,(h.side==Side::Right&&h.gestureTrigger)&&!stopping);
+        if (h.side==Side::Left) {
+            bool ySeq = !stopping && controls.enabled && wristBridge.isLeftYDoubleRunning(now);
+            bool yPulse = !stopping && controls.enabled && wristBridge.isLeftYDoublePulseActive(now);
+            yButton(h, ySeq ? yPulse : (h.gestureY && !stopping));
+        }
     }
     void yButton(Hand& h,bool down) {
         if ((!h.yClick&&!h.yTouch)||h.yOut==down) return;
@@ -249,12 +255,12 @@ class GestureEngine {
         }
         if (error==VRInputError_None) {
             h.yOut=down;
-            char line[160]; std::snprintf(line,sizeof(line),"[codex-gestures] left fist -> OVRAS space drag (/input/y) %s",down?"press":"release"); log(line);
+            char line[160]; std::snprintf(line,sizeof(line),"[codex-gestures] left thumb+pinky -> OVRAS space drag (/input/y) %s",down?"press":"release"); log(line);
         }
     }
     void release(Hand& h) {
-        h.gestureGrip=false; h.gestureTrigger=false; h.leftStabPinch=false;
-        system(h,false); grip(h,false); yButton(h,false); h.fist.reset(); h.pinch.reset(); h.palmGate.reset();
+        h.gestureGrip=false; h.gestureTrigger=false; h.gestureY=false; h.leftStabPinch=false;
+        system(h,false); grip(h,false); yButton(h,false); h.fist.reset(); h.pinkyPinch.reset(); h.pinch.reset(); h.palmGate.reset();
         trigger(h,false);
         if(h.stab.active()) { h.stab.cancel(); h.poseDirty=true; } // next publish returns the live pose
         if (h.trigger) input->UpdateScalarComponent(h.trigger,0,0);
@@ -349,12 +355,15 @@ public:
         h.skeletonTime=now;
         if (wristBridge.isOpticalLost(sideIdx)) return result;
         if(h.side==Side::Left) {
-            if (wristConfig.leftFistSpaceDrag && result==VRInputError_None && fresh(h,now) && gestures::fingerCurls(bones,count,h.curls)) {
-                yButton(h, !stopping && h.fist.update(h.curls, now, controls.gripIncludeIndex));
+            if (wristConfig.leftFistSpaceDrag && result==VRInputError_None && fresh(h,now)) {
+                h.gestureY = !stopping && h.pinkyPinch.update(bones, count, now);
+                wristBridge.onLeftPinky(h.gestureY, now);
             } else {
-                h.fist.reset();
-                yButton(h, false);
+                h.pinkyPinch.reset();
+                h.gestureY = false;
+                wristBridge.resetLeftPinky();
             }
+            syncButtons(h, now);
             float dotUp=0;std::array<gestures::Vec,26> model{};
             gestures::IndexPinchGeometry geometry;
             bool geomOk=result==VRInputError_None&&fresh(h,now)&&h.havePose&&
@@ -512,7 +521,7 @@ public:
             bool wristChanged=!(nextWrist==wristConfig);
             if(wristChanged) {
                 if(!nextWrist.leftFistSpaceDrag && wristConfig.leftFistSpaceDrag) {
-                    for(auto& item:hands) if(item.second.side==Side::Left) { item.second.fist.reset(); yButton(item.second,false); }
+                    for(auto& item:hands) if(item.second.side==Side::Left) { item.second.pinkyPinch.reset(); item.second.gestureY=false; wristBridge.resetLeftPinky(); yButton(item.second,false); }
                 }
                 wristConfig=nextWrist;
                 wristBridge.configure(wristConfig);
@@ -563,7 +572,7 @@ public:
             if(!controls.enabled) continue;
             if (!fresh(h,now)) { if (h.poseValid) release(h); h.poseValid=false; h.filter.reset(); }
             if (h.side==Side::Left) {
-                if (now-h.skeletonTime>300) {h.fist.reset();yButton(h,false);h.pinch.reset();h.palmGate.reset();h.leftStabPinch=false;}
+                if (now-h.skeletonTime>300) {h.fist.reset();h.pinkyPinch.reset();h.gestureY=false;wristBridge.resetLeftPinky();yButton(h,false);h.pinch.reset();h.palmGate.reset();h.leftStabPinch=false;}
                 system(h,!stopping&&fresh(h,now)&&h.palmGate.up&&h.pinch.pulseUntil>now);
             }
             if (h.side==Side::Right && now-h.skeletonTime>300) {
