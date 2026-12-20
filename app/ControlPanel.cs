@@ -15,16 +15,17 @@ using System.Windows.Forms;
 static class Profile {
     public static readonly Dictionary<string,string> Defaults = new Dictionary<string,string> {
         {"Controls/Enabled","1"},{"Controls/LeftDashboard","1"},{"Controls/LeftHoldMs","1000"},
-        {"Controls/LeftPalmUpAngle","55"},
+        {"Controls/LeftPalmUpAngle","55"},{"Controls/LeftGrip","1"},
         {"Controls/RightTrigger","1"},{"Controls/ClickStabilize","1"},{"Controls/RightGrip","1"},{"Controls/GripIncludeIndex","1"},
         {"Controls/BlockOtherDashboard","1"},{"Pose/TiltEnabled","1"},{"Pose/TiltDegrees","5"},
         {"HandFilter/Enabled","1"},{"HandFilter/PositionMinCutoff","2"},{"HandFilter/PositionBeta","15"},
         {"HandFilter/RotationMinCutoff","2"},{"HandFilter/RotationBeta","3"},{"HandFilter/DerivativeCutoff","1"},
         {"HandFilter/VelocityCutoff","6"},{"HandFilter/MaxCutoff","30"},
-        {"WristBridge/Enabled","1"},{"WristBridge/OpticalWeightPercent","85"},
+        {"WristBridge/Enabled","1"},{"WristBridge/OpticalWeightPercent","95"},
         {"WristBridge/FingerRelaxEnabled","1"},{"WristBridge/LeftRollDeg","0"},{"WristBridge/RightRollDeg","0"},
         {"WristBridge/RightFistOvrToggle","1"},{"WristBridge/TripleFistWindowMs","3000"},
         {"WristBridge/LeftFistSpaceDrag","1"},
+        {"WristBridge/RightMiddleCalib","1"},{"WristBridge/CalibDelaySec","10"},
         {"DesktopStream/Enabled","0"},{"DesktopStream/TargetMbps","60"}
     };
     // Sections of features removed in 1.4.0 (pinch lock, VR bitrate, desktop quality);
@@ -114,6 +115,7 @@ sealed class ControlPanel : Form {
         {"WristBridge/OpticalWeightPercent","WristBridge/Enabled"},{"WristBridge/FingerRelaxEnabled","WristBridge/Enabled"},
         {"WristBridge/LeftRollDeg","WristBridge/Enabled"},{"WristBridge/RightRollDeg","WristBridge/Enabled"},
         {"WristBridge/TripleFistWindowMs","WristBridge/RightFistOvrToggle"},
+        {"WristBridge/CalibDelaySec","WristBridge/RightMiddleCalib"},
         {"DesktopStream/TargetMbps","DesktopStream/Enabled"}
     };
     readonly System.Windows.Forms.Timer saveTimer=new System.Windows.Forms.Timer {Interval=500};
@@ -130,7 +132,7 @@ sealed class ControlPanel : Form {
     bool loading,dirty,saveFailed;
     string revision="";
     // Must match Version= in hand/live_controls.h publishControlsStatus().
-    const string DriverVersion="27";
+    const string DriverVersion="28";
     public static readonly Color Ink=Color.FromArgb(27,41,56),Muted=Color.FromArgb(94,111,128),Accent=Color.FromArgb(16,119,128),
         Canvas=Color.FromArgb(243,246,249),Line=Color.FromArgb(222,229,235),Tint=Color.FromArgb(229,241,242),Night=Color.FromArgb(23,43,60);
     static readonly Color Good=Color.FromArgb(92,214,170),Wait=Color.FromArgb(244,190,92),Idle=Color.FromArgb(160,180,195),Bad=Color.FromArgb(255,120,110);
@@ -193,24 +195,27 @@ sealed class ControlPanel : Form {
         Note(wrist,"专为“PICO 体感追踪器绑手腕 + 裸手视觉手追”打造：视野内以视觉精准定位并吸收惯性漂移，手移到胸前盲区、身后或转头脱离视野时由手腕追踪器无缝接管，不再卡死或突变。\n未佩戴手腕追踪器时，也可单独使用下方的 OVR 呼出与空间拖拽手势。");
         Section(wrist,"手腕追踪器 + 视觉手追融合");
         Toggle(wrist,"启用手腕追踪与视觉手追融合","自动识别 SteamVR 中的 LeftWrist / RightWrist 追踪点，在视野内外平滑过渡手部位置与自然待机手掌朝向。","WristBridge/Enabled");
-        Number(wrist,"视野内视觉位置权重","%；默认 85%（85% 视觉手追 + 15% 手腕追踪器）。调高更贴合视觉手位，调低增强追踪器占比。","WristBridge/OpticalWeightPercent",50,95,5,0);
-        Toggle(wrist,"脱离视野时五指自然舒展防反折","手移出视野瞬间抑制边缘手指外翻，并在 0.3 秒内平滑舒展为自然伸直状态。","WristBridge/FingerRelaxEnabled");
+        Number(wrist,"视野正前方视觉位置权重","%；默认 95%。手在眼前正中央采用此权重，移向视野外围时自动平滑降至 10%，移出视野降至 0%（全动捕接管）。","WristBridge/OpticalWeightPercent",50,95,5,0);
+        Toggle(wrist,"脱离视野时保持原手指姿势并防反折","手移出视野时维持脱视前的自然手指弯曲角度，压制视野边缘外翻，重新入视时平滑过渡。","WristBridge/FingerRelaxEnabled");
         Number(wrist,"左手视野外手掌旋转微调","度；沿前臂轴旋转左手待机朝向，适配不同绑带佩戴角度。默认 0°。","WristBridge/LeftRollDeg",-180,180,5,1);
         Number(wrist,"右手视野外手掌旋转微调","度；沿前臂轴旋转右手待机朝向，适配不同绑带佩戴角度。默认 0°。","WristBridge/RightRollDeg",-180,180,5,1);
         Section(wrist,"VRChat / OVR 快捷手势增强");
-        Toggle(wrist,"右手连续握拳 3 次 → 呼出 / 隐藏 OVR Toolkit","在限定时间内连续握拳 3 次，自动发送双手 Grip 快速双击，打开或收起 OVR Toolkit 窗口。","WristBridge/RightFistOvrToggle");
-        Number(wrist,"三连握拳识别窗口","毫秒；默认 3000（3 秒内完成 3 次握拳生效，超时自动清零防误触）。","WristBridge/TripleFistWindowMs",1000,5000,500,0);
+        Toggle(wrist,"右手四指全握拳 3 次 → 呼出 / 隐藏 OVR Toolkit","3 秒内四指全弯曲握拳 3 次（不受“抓取要求食指参与”开关影响），发送双手 Grip 双击开关 OVR 面板。","WristBridge/RightFistOvrToggle");
+        Number(wrist,"三连握拳识别窗口","毫秒；默认 3000（3 秒内完成 3 次四指全握拳生效，超时自动清零防误触）。","WristBridge/TripleFistWindowMs",1000,5000,500,0);
         Toggle(wrist,"左手拇指 + 小指接触 → OVRAS 空间高度拖拽（左 Y 键）","按住左 Y 键拖拽上下高度；2 秒内连续触碰 3 次自动触发左 Y 键双击重置空间高度；未装 OVRAS 可关闭。","WristBridge/LeftFistSpaceDrag");
+        Toggle(wrist,"左手四指全握拳 3 次 → 眼前弹窗延时全身校准","在三连握拳窗口内左手四指全弯曲握拳 3 次（不受“要求食指参与”影响），VR 眼前弹出 4 秒确认框，再握拳 1 次即显示倒计时并自动齐按左右双扳机。","WristBridge/RightMiddleCalib");
+        Number(wrist,"全身校准倒计时","秒；默认 10 秒，确认后留足时间摆好校准姿势。","WristBridge/CalibDelaySec",2,15,1,0);
 
         var gestures=Page("手势与射线","✋");
-        Section(gestures,"左手 · 打开 Dashboard");
+        Section(gestures,"左手 · Dashboard 与侧键抓取");
         Toggle(gestures,"掌心朝上 + 拇指食指捏合 → Dashboard","掌心朝上时捏合并保持，达到持续时间后打开一次 Dashboard。必须是食指最靠近拇指，半握的手不会误触发。","Controls/LeftDashboard");
         Number(gestures,"持续时间","毫秒；默认 1000（1 秒）。捏合轻微晃动不会让计时重新开始。","Controls/LeftHoldMs",0,3000,100,0);
         Number(gestures,"掌心朝上允许倾斜","度；0° 为正朝上，值越大越宽松，默认 55°。","Controls/LeftPalmUpAngle",15,75,5,0);
-        Section(gestures,"右手 · 点击与抓取");
+        Toggle(gestures,"左手弯曲 → 左 Grip 侧键抓取","将左手手指弯曲转换为左手柄侧键 Grip（关闭下方“要求食指参与”时，左手后三指弯曲即可触发）。","Controls/LeftGrip");
+        Section(gestures,"右手 · 点击与侧键抓取");
         Toggle(gestures,"食指捏合 → 扳机","用于点击和拖拽，捏合后立即按下，张开即松开。","Controls/RightTrigger");
-        Toggle(gestures,"握拳 → Grip 抓取","将手指弯曲转换为通用 SteamVR 抓取按键。","Controls/RightGrip");
-        Toggle(gestures,"抓取时要求食指参与","开启：食指、中指、无名指、小指都需弯曲；关闭：只看后三指。","Controls/GripIncludeIndex");
+        Toggle(gestures,"右手弯曲 → 右 Grip 侧键抓取","将右手手指弯曲转换为右手柄侧键 Grip。","Controls/RightGrip");
+        Toggle(gestures,"抓取时要求食指参与（同时作用于左右手）","开启：四指都需弯曲；关闭：左右手均只看中指、无名指、小指后三指（不影响右手四指握拳 3 次开 OVR）。","Controls/GripIncludeIndex");
         Section(gestures,"双手 · 防偏移与射线");
         Toggle(gestures,"双手捏合点击防偏移（左右手同步）","左右手在捏合瞬间均停在手指合拢前的位置，轻点不偏、双手稳定手感一致；明显移动手时立即跟随，不影响拖拽。","Controls/ClickStabilize");
         Toggle(gestures,"模拟手柄下倾","旋转整个手势模拟手柄，让射线更贴合自然手势，可用于 Dashboard 和 OVR Toolkit。","Pose/TiltEnabled");

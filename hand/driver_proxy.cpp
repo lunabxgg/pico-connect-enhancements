@@ -79,6 +79,9 @@ static wristtracker::Config readWristConfig(bool masterEnabled) {
     c.rightFistOvrToggle = ini.flag(L"WristBridge", L"RightFistOvrToggle", c.rightFistOvrToggle);
     c.tripleFistWindowMs = uint64_t(ini.number(L"WristBridge", L"TripleFistWindowMs", double(c.tripleFistWindowMs), 1000.0, 5000.0));
     c.leftFistSpaceDrag = ini.flag(L"WristBridge", L"LeftFistSpaceDrag", c.leftFistSpaceDrag);
+    c.rightMiddleCalibEnabled = ini.flag(L"WristBridge", L"RightMiddleCalib", c.rightMiddleCalibEnabled);
+    double calibSec = ini.number(L"WristBridge", L"CalibDelaySec", double(c.calibCountdownMs) / 1000.0, 2.0, 15.0);
+    c.calibCountdownMs = uint64_t(std::llround(calibSec * 1000.0));
 #endif
     c = wristtracker::sanitize(c);
     if (!masterEnabled) {
@@ -86,10 +89,65 @@ static wristtracker::Config readWristConfig(bool masterEnabled) {
         c.fingerRelaxEnabled = false;
         c.rightFistOvrToggle = false;
         c.leftFistSpaceDrag = false;
+        c.rightMiddleCalibEnabled = false;
     }
     return c;
 }
-enum class Side { Unknown, Other, Left, Right, LeftWrist, RightWrist };
+
+static void launchCalibHudProcess() {
+#ifndef GESTURE_TESTING
+    wchar_t pf[32768]{};
+    if (GetEnvironmentVariableW(L"ProgramFiles", pf, 32768)) {
+        std::wstring exe = std::wstring(pf) + L"\\PICO Enhancements\\PicoEnhancements.exe";
+        if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::wstring cmd = L"\"" + exe + L"\" --calib-hud";
+            STARTUPINFOW si{}; si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+    }
+#endif
+}
+
+static void publishCalibHudState(wristtracker::CalibPhase phase, uint64_t remainingMs, uint64_t totalCountdownMs, bool launchApp) {
+#ifndef GESTURE_TESTING
+    wchar_t local[32768]{};
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768)) return;
+    std::wstring dir = std::wstring(local) + L"\\PicoHandControl";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    auto target = dir + L"\\calib-hud.ini", stage = target + L".tmp";
+    const wchar_t* phaseStr = phase == wristtracker::CalibPhase::AwaitConfirm ? L"confirm"
+        : phase == wristtracker::CalibPhase::Countdown ? L"countdown"
+        : phase == wristtracker::CalibPhase::Fired ? L"fired" : L"idle";
+    std::wstring apiCandidate = driverConfigPath(L"..\\..\\..\\openvr_api.dll");
+    wchar_t apiFull[32768]{};
+    DWORD nFull = GetFullPathNameW(apiCandidate.c_str(), 32768, apiFull, nullptr);
+    std::wstring wide = L"[CalibHud]\r\nPhase=" + std::wstring(phaseStr) +
+        L"\r\nRemainingMs=" + std::to_wstring(remainingMs) +
+        L"\r\nTotalCountdownMs=" + std::to_wstring(totalCountdownMs) +
+        L"\r\nProcessId=" + std::to_wstring(GetCurrentProcessId()) +
+        L"\r\nOpenVrApi=" + (nFull > 0 && nFull < 32768 ? std::wstring(apiFull) : apiCandidate) + L"\r\n";
+    int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return;
+    std::string data(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), data.data(), n, nullptr, nullptr);
+    HANDLE file = CreateFileW(stage.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        bool ok = WriteFile(file, data.data(), DWORD(data.size()), &written, nullptr) && written == data.size();
+        CloseHandle(file);
+        if (ok) MoveFileExW(stage.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    if (launchApp) launchCalibHudProcess();
+#else
+    (void)phase; (void)remainingMs; (void)totalCountdownMs; (void)launchApp;
+#endif
+}
+
+enum class Side { Unknown, Other, Hmd, Left, Right, LeftWrist, RightWrist, LeftElbow, RightElbow };
 enum class Kind { Boolean, Scalar, Skeleton };
 struct Component { Container container; std::string path; Kind kind; };
 struct Hand {
@@ -110,6 +168,7 @@ struct Hand {
     Handle system=0, systemTouch=0, grip=0, gripClick=0, gripTouch=0;
     Handle trigger=0, triggerClick=0, triggerTouch=0, yClick=0, yTouch=0, skeletonHandle=0;
     gestures::FourFingerGrip fist;
+    gestures::FourFingerGrip ovrFullFist;
     gestures::PinkyPinch pinkyPinch;
     gestures::IndexPinch pinch;
     gestures::PalmUpGate palmGate;
@@ -127,12 +186,12 @@ class GestureEngine {
     IVRServerDriverHost* poseHost=nullptr;
     DriverInput004* poseInput=nullptr;
     HandRayProperties* rayProperties=nullptr;
-    bool stopping=false;
+    bool stopping=false,calibHudPrewarmed=false;
     LiveControls controls;
     handfilter::Config filterConfig;
     wristtracker::Config wristConfig;
     wristtracker::Bridge wristBridge;
-    uint64_t lastConfigRead=0,lastStatusWrite=0;
+    uint64_t engineInitTime=0,lastConfigRead=0,lastStatusWrite=0,lastCalibHudWrite=0;
     double pitch() const { return controls.enabled&&controls.tiltEnabled?controls.tiltDegrees:0; }
     static bool isHand(const Hand& h) { return h.side==Side::Left||h.side==Side::Right; }
     bool stabilizing(Side side) const {
@@ -158,10 +217,13 @@ class GestureEngine {
         serial[255]=0;
         if (std::strcmp(serial,"PICO_HAND_LEFT")==0) h.side=Side::Left;
         else if (std::strcmp(serial,"PICO_HAND_RIGHT")==0) h.side=Side::Right;
+        else if (std::strcmp(serial,"PICO_HMD")==0) h.side=Side::Hmd;
         else if (std::strcmp(serial,"LeftWrist")==0) h.side=Side::LeftWrist;
         else if (std::strcmp(serial,"RightWrist")==0) h.side=Side::RightWrist;
+        else if (std::strcmp(serial,"LeftElbow")==0) h.side=Side::LeftElbow;
+        else if (std::strcmp(serial,"RightElbow")==0) h.side=Side::RightElbow;
         else h.side=Side::Other;
-        if (isHand(h) || h.side==Side::LeftWrist || h.side==Side::RightWrist) {
+        if (isHand(h) || h.side==Side::Hmd || h.side==Side::LeftWrist || h.side==Side::RightWrist || h.side==Side::LeftElbow || h.side==Side::RightElbow) {
             char line[320]; std::snprintf(line,sizeof(line),"[codex-gestures] registered %s container=%llu",serial,(unsigned long long)c); log(line);
         }
     }
@@ -236,9 +298,10 @@ class GestureEngine {
         if (!isHand(h)) return;
         bool seqRunning=!stopping&&controls.enabled&&wristBridge.isDualGripSequenceRunning(now);
         bool dualGrip=!stopping&&controls.enabled&&wristBridge.isDualGripPulseActive(now);
-        bool gripVal = seqRunning ? dualGrip : ((h.side==Side::Right&&h.gestureGrip)&&!stopping);
+        bool dualTrig=!stopping&&controls.enabled&&wristBridge.isDualTriggerPulseActive(now);
+        bool gripVal = seqRunning ? dualGrip : (h.gestureGrip && !stopping);
         grip(h, gripVal);
-        trigger(h,(h.side==Side::Right&&h.gestureTrigger)&&!stopping);
+        trigger(h,((h.side==Side::Right&&h.gestureTrigger)||dualTrig)&&!stopping);
         if (h.side==Side::Left) {
             bool ySeq = !stopping && controls.enabled && wristBridge.isLeftYDoubleRunning(now);
             bool yPulse = !stopping && controls.enabled && wristBridge.isLeftYDoublePulseActive(now);
@@ -260,7 +323,7 @@ class GestureEngine {
     }
     void release(Hand& h) {
         h.gestureGrip=false; h.gestureTrigger=false; h.gestureY=false; h.leftStabPinch=false;
-        system(h,false); grip(h,false); yButton(h,false); h.fist.reset(); h.pinkyPinch.reset(); h.pinch.reset(); h.palmGate.reset();
+        system(h,false); grip(h,false); yButton(h,false); h.fist.reset(); h.ovrFullFist.reset(); h.pinkyPinch.reset(); h.pinch.reset(); h.palmGate.reset();
         trigger(h,false);
         if(h.stab.active()) { h.stab.cancel(); h.poseDirty=true; } // next publish returns the live pose
         if (h.trigger) input->UpdateScalarComponent(h.trigger,0,0);
@@ -273,8 +336,9 @@ public:
         input=i; properties=p; logger=l; stopping=false; hands.clear(); components.clear();
         poseInput=pi; rayProperties=rp; poseHost=ph;
         filterConfig=readFilterConfig();
-        controls=readLiveControls(filterConfig); lastConfigRead=lastStatusWrite=gestureNow();
-        log("[codex-gestures] v27 loaded: symmetrical stabilization & wrist-tracker fusion enabled; codex-controls.ini refreshes every second");
+        controls=readLiveControls(filterConfig); engineInitTime=lastConfigRead=lastStatusWrite=gestureNow();
+        calibHudPrewarmed=false;
+        log("[codex-gestures] v28 loaded: forearm-collinear standby, Left Grip, 4-finger OVR & MiddlePinch HUD calibration enabled");
         logFilterConfig();
         wristConfig=readWristConfig(controls.enabled);
         wristBridge.init(l);
@@ -355,13 +419,40 @@ public:
         h.skeletonTime=now;
         if (wristBridge.isOpticalLost(sideIdx)) return result;
         if(h.side==Side::Left) {
+            bool pinkyDown = false;
             if (wristConfig.leftFistSpaceDrag && result==VRInputError_None && fresh(h,now)) {
-                h.gestureY = !stopping && h.pinkyPinch.update(bones, count, now);
-                wristBridge.onLeftPinky(h.gestureY, now);
+                pinkyDown = !stopping && h.pinkyPinch.update(bones, count, now);
+                h.gestureY = pinkyDown;
+                wristBridge.onLeftPinky(pinkyDown, now);
             } else {
                 h.pinkyPinch.reset();
                 h.gestureY = false;
                 wristBridge.resetLeftPinky();
+            }
+            bool wantLeftFist = controls.leftGrip || wristConfig.rightMiddleCalibEnabled;
+            if (wantLeftFist && result==VRInputError_None && fresh(h,now) && gestures::fingerCurls(bones,count,h.curls)) {
+                bool leftGripClosed = controls.leftGrip && h.fist.update(h.curls, now, controls.gripIncludeIndex);
+                // Suppress Left Grip while thumb+pinky Y space-drag is held so moving height never grabs objects.
+                h.gestureGrip = !stopping && leftGripClosed && !pinkyDown;
+                // Left 4-finger full fist 3x -> VR HUD calibration prompt (ALWAYS requires all 4 fingers, independent of gripIncludeIndex!)
+                if (wristConfig.rightMiddleCalibEnabled) {
+                    bool leftFullFist4 = !stopping && h.ovrFullFist.update(h.curls, now, true);
+                    auto prevPhase = wristBridge.currentCalibPhase();
+                    if (wristBridge.onLeftCalibFist(leftFullFist4, now)) {
+                        auto newPhase = wristBridge.currentCalibPhase();
+                        bool launch = (prevPhase == wristtracker::CalibPhase::Idle && newPhase == wristtracker::CalibPhase::AwaitConfirm);
+                        publishCalibHudState(newPhase, wristBridge.calibRemainingMs(now), wristConfig.calibCountdownMs, launch);
+                        lastCalibHudWrite = now;
+                    }
+                } else {
+                    h.ovrFullFist.reset();
+                    wristBridge.resetLeftCalibFist();
+                }
+            } else {
+                h.fist.reset();
+                h.ovrFullFist.reset();
+                h.gestureGrip = false;
+                wristBridge.resetLeftCalibFist();
             }
             syncButtons(h, now);
             float dotUp=0;std::array<gestures::Vec,26> model{};
@@ -414,9 +505,11 @@ public:
         if (h.side==Side::Right) {
             bool wantFist = controls.rightGrip || wristConfig.rightFistOvrToggle;
             if (wantFist && result==VRInputError_None && fresh(h,now) && gestures::fingerCurls(bones,count,h.curls)) {
-                bool fistClosed = h.fist.update(h.curls,now,controls.gripIncludeIndex);
-                h.gestureGrip = controls.rightGrip && fistClosed;
-                if (wristBridge.onRightFist(fistClosed, now)) {
+                bool gripClosed = controls.rightGrip && h.fist.update(h.curls,now,controls.gripIncludeIndex);
+                // OVR 3x fist ALWAYS requires all 4 fingers curled (includeIndex = true), even when gripIncludeIndex is OFF!
+                bool fullFist4 = wristConfig.rightFistOvrToggle && h.ovrFullFist.update(h.curls,now,true);
+                h.gestureGrip = gripClosed;
+                if (wristBridge.onRightFist(fullFist4, now)) {
                     for (auto& item:hands) if (isHand(item.second)) syncButtons(item.second, now);
                 } else {
                     syncButtons(h,now);
@@ -425,7 +518,7 @@ public:
                     h.lastStatus=now; char line[240];
                     std::snprintf(line,sizeof(line),"[codex-gestures] right skeleton curls=%.3f,%.3f,%.3f,%.3f Grip=%d",h.curls[0],h.curls[1],h.curls[2],h.curls[3],h.gripOut); log(line);
                 }
-            } else { h.fist.reset(); h.gestureGrip=false; wristBridge.resetRightFist(); syncButtons(h,now); }
+            } else { h.fist.reset(); h.ovrFullFist.reset(); h.gestureGrip=false; wristBridge.resetRightFist(); syncButtons(h,now); }
         }
         return result;
     }
@@ -435,8 +528,16 @@ public:
         std::lock_guard<std::recursive_mutex> guard(mutex);
         auto& h=hands[c]; identify(c,h);
         uint64_t now=gestureNow();
+        if (h.side==Side::Hmd || index==k_unTrackedDeviceIndex_Hmd) {
+            if (!query) wristBridge.onHmdPose(pose, now);
+            return pose;
+        }
         if (h.side==Side::LeftWrist || h.side==Side::RightWrist) {
             if (!query) wristBridge.onWristPose(h.side==Side::LeftWrist?0:1, pose, now);
+            return pose;
+        }
+        if (h.side==Side::LeftElbow || h.side==Side::RightElbow) {
+            if (!query) wristBridge.onElbowPose(h.side==Side::LeftElbow?0:1, pose, now);
             return pose;
         }
         if (!isHand(h)) return pose;
@@ -513,6 +614,16 @@ public:
     void tick() {
         std::lock_guard<std::recursive_mutex> guard(mutex);
         uint64_t now=gestureNow();
+        if (!calibHudPrewarmed && controls.enabled && wristConfig.rightMiddleCalibEnabled && now >= engineInitTime + 4000) {
+            calibHudPrewarmed = true;
+            publishCalibHudState(wristtracker::CalibPhase::Idle, 0, wristConfig.calibCountdownMs, true);
+        }
+        bool calibChanged = wristBridge.tickCalibration(now);
+        auto cPhase = wristBridge.currentCalibPhase();
+        if (calibChanged || (cPhase != wristtracker::CalibPhase::Idle && now - lastCalibHudWrite >= 80)) {
+            publishCalibHudState(cPhase, wristBridge.calibRemainingMs(now), wristConfig.calibCountdownMs, false);
+            lastCalibHudWrite = now;
+        }
         if(now-lastConfigRead>=1000) {
             lastConfigRead=now;
             auto nextFilter=readFilterConfig();
@@ -572,11 +683,11 @@ public:
             if(!controls.enabled) continue;
             if (!fresh(h,now)) { if (h.poseValid) release(h); h.poseValid=false; h.filter.reset(); }
             if (h.side==Side::Left) {
-                if (now-h.skeletonTime>300) {h.fist.reset();h.pinkyPinch.reset();h.gestureY=false;wristBridge.resetLeftPinky();yButton(h,false);h.pinch.reset();h.palmGate.reset();h.leftStabPinch=false;}
+                if (now-h.skeletonTime>300) {h.fist.reset();h.ovrFullFist.reset();h.pinkyPinch.reset();h.gestureGrip=false;h.gestureY=false;wristBridge.resetLeftPinky();wristBridge.resetLeftCalibFist();grip(h,false);yButton(h,false);h.pinch.reset();h.palmGate.reset();h.leftStabPinch=false;}
                 system(h,!stopping&&fresh(h,now)&&h.palmGate.up&&h.pinch.pulseUntil>now);
             }
             if (h.side==Side::Right && now-h.skeletonTime>300) {
-                h.fist.reset(); h.pinch.reset(); h.gestureGrip=false; h.gestureTrigger=false;
+                h.fist.reset(); h.ovrFullFist.reset(); h.pinch.reset(); h.gestureGrip=false; h.gestureTrigger=false;
                 wristBridge.resetRightFist();
             }
             syncButtons(h,now);

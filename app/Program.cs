@@ -259,7 +259,7 @@ sealed class SetupWindow : Form {
         install.Enabled=ready;
         // 4. Use
         useStep.Set(isInstalled?StepState.Active:StepState.Pending,
-            "① 启动 PICO 互联连接头显，打开“手势追踪”（佩戴手腕追踪器时一并连接全身追踪）\n② 启动 SteamVR，放下手柄、抬起双手即可体验手腕追踪与裸手融合\n右手 3 秒握拳 3 次开关 OVR；左手拇指+小指拖拽高度（2 秒连碰 3 次重置）；双手同步防偏移。");
+            "① 启动 PICO 互联连接头显，打开“手势追踪”（佩戴手腕追踪器时一并连接全身追踪）\n② 启动 SteamVR，放下手柄、抬起双手即可体验手腕追踪与裸手融合\n右手四指握拳 3 次开关 OVR；左手四指握拳 3 次弹出校准倒计时；左手小指拖拽高度。");
         launchPico.Enabled=isInstalled&&!working&&PicoExe()!=null&&!busy.Contains("PICO 互联");
         openPanel.Enabled=isInstalled&&!working;
         remove.Visible=installed!=null;remove.Enabled=!working;
@@ -377,6 +377,7 @@ static class Program {
     [STAThread]static int Main(string[] args){
         try{
             if(args.Length>0&&args[0]=="--cleanup")return Cleanup(args);
+            if(args.Length>0&&args[0]=="--calib-hud")return CalibHud.Run();
             int waitIndex=Array.IndexOf(args,"--wait-parent"),parentId;
             if(waitIndex>=0&&waitIndex+1<args.Length&&Int32.TryParse(args[waitIndex+1],out parentId))try{using(var parent=Process.GetProcessById(parentId))if(!parent.WaitForExit(15000))throw new IOException("旧窗口尚未退出，请关闭后重新打开。");}catch(ArgumentException){}
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);

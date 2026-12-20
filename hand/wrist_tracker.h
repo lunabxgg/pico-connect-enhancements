@@ -20,13 +20,15 @@ struct Vec3 { double x = 0, y = 0, z = 0; };
 
 struct Config {
     bool enabled = true;
-    double opticalWeight = 0.85; // [0.50, 0.95]
+    double opticalWeight = 0.95; // [0.50, 0.95] peak weight at center of HMD FOV
     bool fingerRelaxEnabled = true;
     double leftOutOfFovRollDeg = 0.0;
     double rightOutOfFovRollDeg = 0.0;
     bool rightFistOvrToggle = true;
     uint64_t tripleFistWindowMs = 3000; // [1000, 5000]
     bool leftFistSpaceDrag = true;
+    bool rightMiddleCalibEnabled = true;
+    uint64_t calibCountdownMs = 10000;  // [2000, 15000]
     bool operator==(const Config& b) const {
         return enabled == b.enabled &&
             std::abs(opticalWeight - b.opticalWeight) < 1e-6 &&
@@ -35,7 +37,9 @@ struct Config {
             rightOutOfFovRollDeg == b.rightOutOfFovRollDeg &&
             rightFistOvrToggle == b.rightFistOvrToggle &&
             tripleFistWindowMs == b.tripleFistWindowMs &&
-            leftFistSpaceDrag == b.leftFistSpaceDrag;
+            leftFistSpaceDrag == b.leftFistSpaceDrag &&
+            rightMiddleCalibEnabled == b.rightMiddleCalibEnabled &&
+            calibCountdownMs == b.calibCountdownMs;
     }
 };
 
@@ -44,8 +48,11 @@ inline Config sanitize(Config c) {
     c.leftOutOfFovRollDeg = std::clamp(c.leftOutOfFovRollDeg, -180.0, 180.0);
     c.rightOutOfFovRollDeg = std::clamp(c.rightOutOfFovRollDeg, -180.0, 180.0);
     c.tripleFistWindowMs = std::clamp<uint64_t>(c.tripleFistWindowMs, 1000, 5000);
+    c.calibCountdownMs = std::clamp<uint64_t>(c.calibCountdownMs, 2000, 15000);
     return c;
 }
+
+enum class CalibPhase { Idle = 0, AwaitConfirm = 1, Countdown = 2, Fired = 3 };
 
 inline double qDot(const vr::HmdQuaternion_t& a, const vr::HmdQuaternion_t& b) {
     return a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
@@ -74,6 +81,27 @@ inline Vec3 qRot(const vr::HmdQuaternion_t& q, const Vec3& v) {
     vr::HmdQuaternion_t p{0, v.x, v.y, v.z};
     auto r = qMul(qMul(q, p), qConj(q));
     return {r.x, r.y, r.z};
+}
+
+inline Vec3 vNorm(const Vec3& v, const Vec3& fallback = {1, 0, 0}) {
+    double n = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (n < 1e-9 || !std::isfinite(n)) return fallback;
+    return {v.x / n, v.y / n, v.z / n};
+}
+
+// Minimal-arc swing quaternion rotating unit vector `from` onto unit vector `to` (zero twist pollution).
+inline vr::HmdQuaternion_t qFromTo(const Vec3& fromU, const Vec3& toU) {
+    Vec3 a = vNorm(fromU, {0, 0, -1});
+    Vec3 b = vNorm(toU, {0, 0, -1});
+    double d = a.x * b.x + a.y * b.y + a.z * b.z;
+    if (d >= 0.999999) return {1, 0, 0, 0};
+    if (d <= -0.999999) {
+        Vec3 ortho = std::abs(a.x) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+        Vec3 axis = vNorm({a.y * ortho.z - a.z * ortho.y, a.z * ortho.x - a.x * ortho.z, a.x * ortho.y - a.y * ortho.x}, {0, 1, 0});
+        return {0, axis.x, axis.y, axis.z};
+    }
+    Vec3 cr{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    return qNorm({1.0 + d, cr.x, cr.y, cr.z});
 }
 
 inline vr::HmdQuaternion_t qNlerp(const vr::HmdQuaternion_t& a, const vr::HmdQuaternion_t& b, double t) {
@@ -134,6 +162,101 @@ inline void blendSkeleton31(
     }
 }
 
+// Anatomical anti-hyperextension clamp for PICO's 31-bone OpenVR skeleton:
+// Verified on real PICO Left & Right hands that all finger flexion is positive +Z.
+// Prevents PICO FOV-edge glitches from ever bending phalanges backward (< 0 deg) or knuckles past -10 deg.
+inline bool clampAntiHyperextension(std::array<vr::VRBoneTransform_t, 31>& bones) {
+    bool clamped = false;
+    static constexpr int hingeJoints[] = {3, 4, 8, 9, 13, 14, 18, 19, 23, 24};
+    static constexpr int knuckleJoints[] = {7, 12, 17, 22};
+    auto clampZ = [&](int idx, float minZ) {
+        auto& q = bones[idx].orientation;
+        float n = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+        if (n < 1e-6f || !std::isfinite(n)) return;
+        float inv = (q.w < 0.0f ? -1.0f : 1.0f) / n;
+        q.w *= inv; q.x *= inv; q.y *= inv; q.z *= inv;
+        if (q.z < minZ) {
+            q.z = minZ;
+            float rn = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+            if (rn > 1e-6f && std::isfinite(rn)) {
+                q.w /= rn; q.x /= rn; q.y /= rn; q.z /= rn;
+            }
+            clamped = true;
+        }
+    };
+    for (int idx : hingeJoints) clampZ(idx, 0.0f);
+    for (int idx : knuckleJoints) clampZ(idx, -0.09f);
+    return clamped;
+}
+
+inline std::array<vr::VRBoneTransform_t, 31> makePicoDefaultFlatSkeleton(bool isRight) {
+    std::array<vr::VRBoneTransform_t, 31> b{};
+    auto set = [&](int i, float px, float py, float pz, float qw, float qx, float qy, float qz) {
+        b[i].position = {{px, py, pz, 1.0f}};
+        b[i].orientation = {qw, qx, qy, qz};
+    };
+    if (!isRight) {
+        // Real PICO Left healthy flat-hand 31-bone skeleton (captured 2026-12-18 13:55:49)
+        set(0,  0.000000f,  0.000000f,  0.000000f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(1, -0.035510f,  0.017481f,  0.143797f,  0.081091f,  0.031943f,  0.926877f, -0.365107f);
+        set(2, -0.013307f,  0.026748f,  0.020762f,  0.311348f,  0.416678f,  0.174023f,  0.836157f);
+        set(3,  0.026968f, -0.000002f, -0.000028f,  0.968492f,  0.000002f,  0.000010f,  0.249046f);
+        set(4,  0.026707f,  0.000020f, -0.000010f,  0.935692f,  0.000143f,  0.000130f,  0.352818f);
+        set(5,  0.027291f,  0.000015f, -0.000010f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(6, -0.003044f,  0.018056f,  0.020354f,  0.599107f,  0.459041f, -0.410879f,  0.511401f);
+        set(7,  0.058040f, -0.005062f,  0.000032f,  0.984981f, -0.034540f, -0.092929f,  0.141360f);
+        set(8,  0.036476f, -0.000006f,  0.000014f,  0.943399f,  0.000158f,  0.000619f,  0.331660f);
+        set(9,  0.019978f,  0.000013f, -0.000008f,  0.959380f,  0.000347f,  0.000265f,  0.282117f);
+        set(10, 0.020165f,  0.000014f, -0.000006f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(11,-0.000031f,  0.003555f,  0.021417f,  0.564017f,  0.510122f, -0.433735f,  0.483254f);
+        set(12, 0.057126f, -0.000017f,  0.000050f,  0.988783f, -0.045315f, -0.079358f,  0.118138f);
+        set(13, 0.043283f, -0.000005f,  0.000001f,  0.917598f,  0.000056f,  0.000349f,  0.397509f);
+        set(14, 0.023443f,  0.000006f, -0.000009f,  0.994495f,  0.000016f,  0.000019f,  0.104786f);
+        set(15, 0.023839f,  0.000009f, -0.000008f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(16, 0.000157f, -0.008626f,  0.021191f,  0.508075f,  0.530183f, -0.489752f,  0.470010f);
+        set(17, 0.053082f, -0.000009f,  0.000046f,  0.991965f, -0.052380f,  0.007016f,  0.114948f);
+        set(18, 0.040819f, -0.000013f,  0.000001f,  0.952534f,  0.000005f,  0.000224f,  0.304433f);
+        set(19, 0.019549f,  0.000007f, -0.000007f,  0.984999f, -0.000004f, -0.000007f,  0.172557f);
+        set(20, 0.020179f,  0.000009f, -0.000008f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(21,-0.002518f, -0.020635f,  0.018624f, -0.455918f, -0.514695f,  0.544491f, -0.480371f);
+        set(22, 0.052925f, -0.000264f,  0.000035f,  0.991971f, -0.044425f,  0.002524f,  0.118378f);
+        set(23, 0.025558f, -0.000005f,  0.000011f,  0.987208f, -0.000010f,  0.000066f,  0.159439f);
+        set(24, 0.015983f,  0.000000f, -0.000001f,  0.989195f,  0.000006f,  0.000036f,  0.146605f);
+        set(25, 0.018448f,  0.000004f, -0.000002f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        for (int i = 26; i <= 30; ++i) set(i, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+    } else {
+        // Real PICO Right healthy flat-hand 31-bone skeleton (captured 2026-12-18 13:55:48)
+        set(0,  0.000000f,  0.000000f,  0.000000f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(1,  0.035510f,  0.017481f,  0.143797f,  0.081091f,  0.031943f, -0.926877f,  0.365107f);
+        set(2,  0.013295f,  0.026742f,  0.020772f,  0.470606f, -0.221849f,  0.847114f, -0.108216f);
+        set(3, -0.026956f,  0.000003f,  0.000004f,  0.994901f, -0.000001f,  0.000000f,  0.100856f);
+        set(4, -0.026686f, -0.000001f, -0.000010f,  0.978819f,  0.000003f,  0.000001f,  0.204728f);
+        set(5, -0.027225f,  0.000002f,  0.000002f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(6,  0.003047f,  0.018055f,  0.020356f, -0.452299f,  0.597684f, -0.518868f, -0.411066f);
+        set(7, -0.058011f,  0.005026f,  0.000003f,  0.984540f, -0.012299f, -0.104957f,  0.139691f);
+        set(8, -0.036473f, -0.000001f,  0.000001f,  0.959534f,  0.000004f,  0.000001f,  0.281592f);
+        set(9, -0.019961f, -0.000001f, -0.000005f,  0.981844f,  0.000002f,  0.000000f,  0.189688f);
+        set(10,-0.020097f, -0.000001f, -0.000002f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(11, 0.000038f,  0.003568f,  0.021406f,  0.524821f, -0.565585f,  0.466593f,  0.432398f);
+        set(12,-0.057090f, -0.000002f, -0.000005f,  0.979247f, -0.053702f, -0.065221f,  0.184224f);
+        set(13,-0.043284f, -0.000005f,  0.000006f,  0.913649f,  0.000002f,  0.000000f,  0.406505f);
+        set(14,-0.023432f,  0.000004f, -0.000001f,  0.995356f,  0.000000f,  0.000000f,  0.096262f);
+        set(15,-0.023822f,  0.000001f,  0.000000f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(16,-0.000151f, -0.008602f,  0.021169f,  0.531149f, -0.500112f,  0.468608f,  0.498172f);
+        set(17,-0.053045f, -0.000003f, -0.000005f,  0.954710f, -0.078637f,  0.025622f,  0.285811f);
+        set(18,-0.040826f,  0.000005f,  0.000001f,  0.940812f,  0.000008f, -0.000009f,  0.338929f);
+        set(19,-0.019551f, -0.000002f, -0.000001f,  0.992344f,  0.000008f, -0.000029f,  0.123503f);
+        set(20,-0.020189f, -0.000003f,  0.000000f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        set(21, 0.002518f, -0.020601f,  0.018595f,  0.482418f, -0.447851f,  0.506487f,  0.556932f);
+        set(22,-0.052892f,  0.000254f,  0.000003f,  0.916252f, -0.091091f,  0.066911f,  0.384327f);
+        set(23,-0.025567f,  0.000000f, -0.000010f,  0.984178f,  0.000002f, -0.000025f,  0.177180f);
+        set(24,-0.015997f, -0.000001f,  0.000000f,  0.997301f,  0.000000f,  0.000000f,  0.073419f);
+        set(25,-0.018463f, -0.000001f, -0.000001f,  1.000000f,  0.000000f,  0.000000f,  0.000000f);
+        for (int i = 26; i <= 30; ++i) set(i, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return b;
+}
+
 inline double smoothstep(double t) {
     t = std::clamp(t, 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
@@ -151,6 +274,10 @@ struct SideState {
     bool wristSeen = false;
     uint64_t wristTimeMs = 0;
     vr::DriverPose_t wristPose{};
+
+    bool elbowSeen = false;
+    uint64_t elbowTimeMs = 0;
+    vr::DriverPose_t elbowPose{};
 
     bool hasOffset = true;
     Vec3 offsetPos{};
@@ -171,6 +298,8 @@ struct SideState {
     bool posReturnBlending = false;
     uint64_t posReturnStartMs = 0;
     Vec3 posReturnDelta{};
+    double smoothedOptWeight = 0.0;
+    uint64_t optWeightLastMs = 0;
 
     // Rotation transition state
     bool rotFallbackActive = false;
@@ -193,7 +322,7 @@ struct SideState {
     int skelHistHead = 0;
     int skelHistCount = 0;
 
-    bool hasOpenSkeleton = false;
+    bool hasOpenSkeleton = true;
     std::array<vr::VRBoneTransform_t, 31> openSkeleton{};
     bool hasLastOutputSkeleton = false;
     std::array<vr::VRBoneTransform_t, 31> lastOutputSkeleton{};
@@ -210,6 +339,9 @@ class Bridge {
     vr::IVRDriverLog* logger = nullptr;
     Config config{};
     SideState sides[2]{}; // 0=Left, 1=Right
+    bool hmdSeen = false;
+    uint64_t hmdTimeMs = 0;
+    vr::DriverPose_t hmdPose{};
 
     // Right-hand 3x fist within window -> exclusive OVR double-tap double-grip sequence
     bool prevRightFistDown = false;
@@ -225,6 +357,18 @@ class Bridge {
     uint64_t leftYDoubleStartMs = 0;
     uint64_t leftYDoubleCooldownUntilMs = 0;
 
+    // Left-hand 3x full 4-finger fist within tripleFistWindowMs -> VR HUD confirm prompt -> 1x confirm -> 5s countdown -> dual trigger
+    bool prevLeftCalibFistDown = false;
+    uint64_t leftCalibFistTimes[3]{};
+    int leftCalibFistCount = 0;
+    CalibPhase calibPhase = CalibPhase::Idle;
+    bool calibAwaitReleasedAfterArm = false;
+    uint64_t calibConfirmDeadlineMs = 0;
+    uint64_t calibFireAtMs = 0;
+    uint64_t dualTriggerPulseUntilMs = 0;
+    uint64_t calibFiredShowUntilMs = 0;
+    uint64_t calibCooldownUntilMs = 0;
+
     static constexpr uint64_t WristFreshMs = 300;
     static constexpr double MinCalibDistanceM = 0.10;
     static constexpr double MaxCalibDistanceM = 0.36;
@@ -234,16 +378,15 @@ class Bridge {
     static constexpr double MaxWorldBiasM = 0.35;      // Safety clamp on anchored world-space bias
     static constexpr double BiasDecayTauSec = 2.5;     // Gentle 2.5s exponential decay out of FOV (imperceptible!)
     static constexpr uint64_t LostDebounceMs = 60;
-    static constexpr uint64_t ReturnPosBlendMs = 280;  // Smooth 280ms glide when returning from behind back / chest
-    static constexpr uint64_t LeaveRotBlendMs = 350;   // Gentle palm roll blend to standby pose
-    static constexpr uint64_t ReturnRotBlendMs = 150;  // Snappier palm return
-    static constexpr uint64_t FingerLeaveBlendMs = 300;// Natural finger relaxation speed (neither snap nor slow)
-    static constexpr uint64_t FingerReturnBlendMs = 150;
-    static constexpr uint64_t OpenTemplateStableMs = 800; // Ignore startup / FOV-entry frames when capturing open template
-    static constexpr uint64_t SkelLookbackMs = 70;        // Look back ~70ms before loss to skip FOV-edge finger hyper-extension
-    static constexpr float OpenFingerCurlMin = 0.004f;    // Reject degenerate all-zero startup dummy frames
+    static constexpr uint64_t ReturnPosBlendMs = 360;  // Silky 360ms glide when hand suddenly appears in front of face
+    static constexpr uint64_t LeaveRotBlendMs = 350;   // Gentle palm roll blend to forearm-parallel standby
+    static constexpr uint64_t ReturnRotBlendMs = 320;  // Smooth 320ms rotation return (eliminates sudden snap on FOV entry)
+    static constexpr uint64_t FingerReturnBlendMs = 220;// Smooth finger blend back to live optical on FOV re-entry
+    static constexpr uint64_t OpenTemplateStableMs = 800;
+    static constexpr uint64_t SkelLookbackMs = 70;     // Look back ~70ms before loss to hold clean pre-loss finger pose
+    static constexpr float OpenFingerCurlMin = 0.004f;
     static constexpr float OpenFingerCurlMax = 0.14f;
-    static constexpr float EdgeSpikeJumpDeg = 50.0f;      // Damp single-frame FOV-edge finger flip spikes
+    static constexpr float EdgeSpikeJumpDeg = 50.0f;   // Damp single-frame FOV-edge finger flip spikes
 
     static constexpr uint64_t TripleFistWindowMs = 3000;
     static constexpr uint64_t GripLeadOffMs = 40;
@@ -259,42 +402,153 @@ class Bridge {
     static constexpr uint64_t LeftYSeqTotalMs = LeftYLeadOffMs + LeftYTapOnMs + LeftYTapGapMs + LeftYTapOnMs;
     static constexpr uint64_t LeftYDoubleCooldownMs = 1000;
 
+    static constexpr uint64_t CalibConfirmTimeoutMs = 4000;
+    static constexpr uint64_t DualTriggerPulseMs = 250;
+    static constexpr double FovCenterFullDeg = 28.0;     // <= 28 deg from gaze center: full peak optical weight (95%)
+    static constexpr double FovEdgeLowDeg = 60.0;        // 60 deg peripheral edge: smoothly down to 10% optical
+    static constexpr double FovOuterZeroDeg = 72.0;      // >= 72 deg extreme boundary: 0% optical (100% wrist)
+    static constexpr double FovEdgeMinWeight = 0.10;     // 10% optical at peripheral edge
+    static constexpr double OptWeightSmoothTauSec = 0.14;// 140ms smooth weight glide so FOV entry & edge transitions feel silky
+    static constexpr double EdgeGlitchStartDistM = 0.22; // Reject wild optical jumps >22cm away from wrist tracker
+    static constexpr double EdgeGlitchZeroDistM = 0.42;
+    static constexpr uint64_t CalibFiredBannerMs = 900;
+    static constexpr uint64_t CalibCooldownMs = 1500;
+    static constexpr double HandWristToCenterLenM = 0.1491; // Exact |b[1].position| in PICO_HAND space
+
     void log(const char* s) { if (logger) logger->Log(s); }
 
     static void initRecordedStandbyPose(SideState& left, SideState& right) {
-        // Exact 60-second steady mirror standby pose captured at 00:11:34 - 00:12:35.
+        // Exact 60-second steady mirror standby pose captured at 00:11:34 - 00:12:35,
+        // plus hardcoded healthy PICO 31-bone flat-hand skeletons (never contaminated at runtime).
         left = SideState{};
         left.hasOffset = true;
         left.offsetPos = {-0.158, 0.029, -0.103};
         left.offsetRot = qNorm({0.481, -0.287, 0.282, -0.777});
+        left.hasOpenSkeleton = true;
+        left.openSkeleton = makePicoDefaultFlatSkeleton(false);
 
         right = SideState{};
         right.hasOffset = true;
         right.offsetPos = {0.174, 0.009, -0.074};
         right.offsetRot = qNorm({0.472, -0.366, -0.294, 0.744});
+        right.hasOpenSkeleton = true;
+        right.openSkeleton = makePicoDefaultFlatSkeleton(true);
     }
 
     bool wristFresh(const SideState& s, uint64_t now) const {
         return s.wristSeen && now >= s.wristTimeMs && (now - s.wristTimeMs) <= WristFreshMs && isPoseValid(s.wristPose);
     }
 
+    bool elbowFresh(const SideState& s, uint64_t now) const {
+        return s.elbowSeen && now >= s.elbowTimeMs && (now - s.elbowTimeMs) <= WristFreshMs && isPoseValid(s.elbowPose);
+    }
+
+    bool hmdFresh(uint64_t now) const {
+        return hmdSeen && now >= hmdTimeMs && (now - hmdTimeMs) <= WristFreshMs && isPoseValid(hmdPose);
+    }
+
+    // Computes target optical weight based on HMD gaze angle, proximity, and optical-vs-wrist sanity:
+    // - Center of FOV (<= 28 deg): peak optical weight (default 95%)
+    // - Peripheral FOV (28 -> 60 deg): smoothstep down to 10%
+    // - Extreme FOV boundary (60 -> 72 deg): smoothstep 10% -> 0%
+    // - Wild optical glitch (> 22cm from wrist tracker): attenuated toward 0% to stop edge jumps!
+    double computeTargetOpticalWeight(const Vec3& handPos, const Vec3& opticalPos, uint64_t now) const {
+        double w = config.opticalWeight;
+        if (hmdFresh(now)) {
+            Vec3 toHand{
+                handPos.x - hmdPose.vecPosition[0],
+                handPos.y - hmdPose.vecPosition[1],
+                handPos.z - hmdPose.vecPosition[2]
+            };
+            double dist = std::sqrt(toHand.x * toHand.x + toHand.y * toHand.y + toHand.z * toHand.z);
+            if (dist > 1e-4) {
+                Vec3 hmdFwd = vNorm(qRot(qNorm(hmdPose.qRotation), {0.0, 0.0, -1.0}), {0.0, 0.0, -1.0});
+                double cosA = std::clamp((toHand.x * hmdFwd.x + toHand.y * hmdFwd.y + toHand.z * hmdFwd.z) / dist, -1.0, 1.0);
+                double angleDeg = std::acos(cosA) * (180.0 / 3.14159265358979323846);
+                if (angleDeg <= FovCenterFullDeg) {
+                    w = config.opticalWeight;
+                } else if (angleDeg < FovEdgeLowDeg) {
+                    double t = smoothstep((angleDeg - FovCenterFullDeg) / (FovEdgeLowDeg - FovCenterFullDeg));
+                    w = config.opticalWeight * (1.0 - t) + FovEdgeMinWeight * t;
+                } else if (angleDeg < FovOuterZeroDeg) {
+                    double t = smoothstep((angleDeg - FovEdgeLowDeg) / (FovOuterZeroDeg - FovEdgeLowDeg));
+                    w = FovEdgeMinWeight * (1.0 - t);
+                } else {
+                    w = 0.0;
+                }
+                // Very close to HMD cameras (<22cm, e.g. right under chin) -> taper optical weight
+                if (dist < 0.22) {
+                    double closeT = smoothstep((dist - 0.12) / 0.10);
+                    w *= closeT;
+                }
+            }
+        }
+        // Optical-vs-wrist outlier guard: if optical jumps >22cm away from wrist tracker (FOV edge hallucination), fade it out!
+        double errX = opticalPos.x - handPos.x, errY = opticalPos.y - handPos.y, errZ = opticalPos.z - handPos.z;
+        double errDist = std::sqrt(errX * errX + errY * errY + errZ * errZ);
+        if (errDist > EdgeGlitchStartDistM) {
+            double guard = 1.0 - smoothstep((errDist - EdgeGlitchStartDistM) / (EdgeGlitchZeroDistM - EdgeGlitchStartDistM));
+            w *= guard;
+        }
+        return std::clamp(w, 0.0, config.opticalWeight);
+    }
+
     double rollFixDeg(int sideIdx) const {
         return sideIdx == 0 ? config.leftOutOfFovRollDeg : config.rightOutOfFovRollDeg;
     }
 
-    static vr::DriverPose_t synthesizeFromWrist(const SideState& s, double forearmXRollDeg) {
+    // Synthesizes hand pose when out of sight so the wrist bone & entire palm extend
+    // straight along the live forearm (Elbow -> Wrist vector, or Wrist bone forearm axis)
+    // while retaining natural forearm pronation/supination roll!
+    vr::DriverPose_t synthesizeFromWrist(const SideState& s, int sideIdx, double forearmXRollDeg, uint64_t now, bool alignCollinear) const {
         vr::DriverPose_t out = s.wristPose;
         auto qw = qNorm(s.wristPose.qRotation);
-        auto worldOff = qRot(qw, s.offsetPos);
-        out.vecPosition[0] = s.wristPose.vecPosition[0] + worldOff.x;
-        out.vecPosition[1] = s.wristPose.vecPosition[1] + worldOff.y;
-        out.vecPosition[2] = s.wristPose.vecPosition[2] + worldOff.z;
+        vr::HmdQuaternion_t qBase;
         if (std::abs(forearmXRollDeg) > 1e-4) {
             double half = forearmXRollDeg * (3.14159265358979323846 / 360.0);
             vr::HmdQuaternion_t qForearmRoll{std::cos(half), std::sin(half), 0.0, 0.0};
-            out.qRotation = qNorm(qMul(qMul(qw, qForearmRoll), s.offsetRot));
+            qBase = qNorm(qMul(qMul(qw, qForearmRoll), s.offsetRot));
         } else {
-            out.qRotation = qNorm(qMul(qw, s.offsetRot));
+            qBase = qNorm(qMul(qw, s.offsetRot));
+        }
+
+        if (alignCollinear) {
+            // 1. Live forearm unit direction F: prefer live (Wrist - Elbow) vector, fallback to Wrist local +-X bone axis.
+            Vec3 forearmDir = qRot(qw, {sideIdx == 0 ? -1.0 : 1.0, 0.0, 0.0});
+            if (elbowFresh(s, now)) {
+                Vec3 ew{
+                    s.wristPose.vecPosition[0] - s.elbowPose.vecPosition[0],
+                    s.wristPose.vecPosition[1] - s.elbowPose.vecPosition[1],
+                    s.wristPose.vecPosition[2] - s.elbowPose.vecPosition[2]
+                };
+                double len = std::sqrt(ew.x * ew.x + ew.y * ew.y + ew.z * ew.z);
+                if (len >= 0.12 && len <= 0.55) {
+                    forearmDir = {ew.x / len, ew.y / len, ew.z / len};
+                }
+            } else {
+                forearmDir = vNorm(forearmDir, {sideIdx == 0 ? -1.0 : 1.0, 0.0, 0.0});
+            }
+            // 2. Swing qBase so PICO_HAND's TRUE wrist(b[1])->middle-knuckle(b[12]) palm axis is 100% parallel with forearmDir!
+            //    (Previously -b[1].position was off by ~32 deg, causing a bent-wrist flipper angle out of FOV.)
+            Vec3 palmAxisLocal = sideIdx == 0
+                ? Vec3{ 0.0277, -0.5850, -0.8105}
+                : Vec3{-0.0007, -0.5994, -0.8004};
+            Vec3 currentPalmDir = qRot(qBase, palmAxisLocal);
+            out.qRotation = qNorm(qMul(qFromTo(currentPalmDir, forearmDir), qBase));
+            // Anchor eBone_Wrist (b[1]) exactly onto wristPose.vecPosition so wrist joint never dislocates.
+            Vec3 b1Local = sideIdx == 0
+                ? Vec3{-0.035510, 0.017481, 0.143797}
+                : Vec3{ 0.035510, 0.017481, 0.143797};
+            Vec3 worldB1 = qRot(out.qRotation, b1Local);
+            out.vecPosition[0] = s.wristPose.vecPosition[0] - worldB1.x;
+            out.vecPosition[1] = s.wristPose.vecPosition[1] - worldB1.y;
+            out.vecPosition[2] = s.wristPose.vecPosition[2] - worldB1.z;
+        } else {
+            auto worldOff = qRot(qw, s.offsetPos);
+            out.vecPosition[0] = s.wristPose.vecPosition[0] + worldOff.x;
+            out.vecPosition[1] = s.wristPose.vecPosition[1] + worldOff.y;
+            out.vecPosition[2] = s.wristPose.vecPosition[2] + worldOff.z;
+            out.qRotation = qBase;
         }
         out.deviceIsConnected = true;
         out.poseIsValid = true;
@@ -313,7 +567,14 @@ public:
         prevLeftPinkyDown = false;
         leftPinkyCount = 0;
         leftYDoubleStartMs = leftYDoubleCooldownUntilMs = 0;
-        log("[wrist-bridge] initialized (v12: symmetrical stabilization, wrist+optical fusion, open-finger relaxation, OVR/OVRAS gestures)");
+        hmdSeen = false;
+        hmdTimeMs = 0;
+        prevLeftCalibFistDown = false;
+        leftCalibFistCount = 0;
+        calibPhase = CalibPhase::Idle;
+        calibAwaitReleasedAfterArm = false;
+        calibConfirmDeadlineMs = calibFireAtMs = dualTriggerPulseUntilMs = calibFiredShowUntilMs = calibCooldownUntilMs = 0;
+        log("[wrist-bridge] initialized (v15: HMD FOV-gradient 95%->10%->0% fusion, 4s/10s ping-pong HUD, forearm-collinear standby)");
     }
 
     void configure(const Config& raw) {
@@ -344,6 +605,12 @@ public:
             leftPinkyCount = 0;
             leftYDoubleStartMs = 0;
         }
+        if (!c.rightMiddleCalibEnabled) {
+            prevLeftCalibFistDown = false;
+            leftCalibFistCount = 0;
+            calibPhase = CalibPhase::Idle;
+            calibConfirmDeadlineMs = calibFireAtMs = 0;
+        }
         config = c;
     }
 
@@ -353,6 +620,20 @@ public:
         s.wristSeen = true;
         s.wristTimeMs = now;
         s.wristPose = p;
+    }
+
+    void onElbowPose(int sideIdx, const vr::DriverPose_t& p, uint64_t now) {
+        if (sideIdx < 0 || sideIdx > 1) return;
+        auto& s = sides[sideIdx];
+        s.elbowSeen = true;
+        s.elbowTimeMs = now;
+        s.elbowPose = p;
+    }
+
+    void onHmdPose(const vr::DriverPose_t& p, uint64_t now) {
+        hmdSeen = true;
+        hmdTimeMs = now;
+        hmdPose = p;
     }
 
     bool onRightFist(bool fistDown, uint64_t now) {
@@ -433,6 +714,100 @@ public:
         return dt < LeftYTapOnMs + LeftYTapGapMs + LeftYTapOnMs;
     }
 
+    // Returns true whenever calibration HUD phase changed cleanly (Idle->AwaitConfirm or AwaitConfirm->Countdown).
+    bool onLeftCalibFist(bool down, uint64_t now) {
+        if (!config.rightMiddleCalibEnabled) {
+            prevLeftCalibFistDown = false;
+            leftCalibFistCount = 0;
+            return false;
+        }
+        bool rising = down && !prevLeftCalibFistDown;
+        if (!down && calibPhase == CalibPhase::AwaitConfirm) {
+            calibAwaitReleasedAfterArm = true;
+        }
+        prevLeftCalibFistDown = down;
+        if (!rising) return false;
+
+        if (calibPhase == CalibPhase::AwaitConfirm) {
+            if (!calibAwaitReleasedAfterArm) return false;
+            calibPhase = CalibPhase::Countdown;
+            calibFireAtMs = now + config.calibCountdownMs;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf),
+                "[wrist-bridge] left 4-finger fist confirmed -> %.1fs FBT calibration countdown started",
+                double(config.calibCountdownMs) / 1000.0);
+            log(buf);
+            return true;
+        }
+
+        if (calibPhase != CalibPhase::Idle || now < calibCooldownUntilMs) return false;
+
+        uint64_t windowMs = config.tripleFistWindowMs;
+        int kept = 0;
+        for (int i = 0; i < leftCalibFistCount; ++i) {
+            if (now >= leftCalibFistTimes[i] && (now - leftCalibFistTimes[i]) <= windowMs)
+                leftCalibFistTimes[kept++] = leftCalibFistTimes[i];
+        }
+        leftCalibFistCount = kept;
+
+        if (leftCalibFistCount < 2) {
+            leftCalibFistTimes[leftCalibFistCount++] = now;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "[wrist-bridge] left 4-finger fist #%d/3 (clench 3x within %.1fs for FBT calib prompt)",
+                leftCalibFistCount, double(windowMs) / 1000.0);
+            log(buf);
+            return false;
+        }
+
+        leftCalibFistCount = 0;
+        calibPhase = CalibPhase::AwaitConfirm;
+        calibAwaitReleasedAfterArm = false;
+        calibConfirmDeadlineMs = now + CalibConfirmTimeoutMs;
+        log("[wrist-bridge] left 4-finger fist 3x -> showing VR prompt (clench left fist once within 2s to confirm)");
+        return true;
+    }
+
+    void resetLeftCalibFist() {
+        prevLeftCalibFistDown = false;
+        if (calibPhase == CalibPhase::AwaitConfirm) calibAwaitReleasedAfterArm = true;
+    }
+
+    // Advances calibration timer & timeouts; returns true if calibPhase transitioned.
+    bool tickCalibration(uint64_t now) {
+        if (calibPhase == CalibPhase::AwaitConfirm && now >= calibConfirmDeadlineMs) {
+            calibPhase = CalibPhase::Idle;
+            calibConfirmDeadlineMs = 0;
+            log("[wrist-bridge] calibration confirm prompt timed out -> returned to idle");
+            return true;
+        }
+        if (calibPhase == CalibPhase::Countdown && now >= calibFireAtMs) {
+            calibPhase = CalibPhase::Fired;
+            calibFireAtMs = 0;
+            dualTriggerPulseUntilMs = now + DualTriggerPulseMs;
+            calibFiredShowUntilMs = now + CalibFiredBannerMs;
+            calibCooldownUntilMs = now + CalibCooldownMs;
+            log("[wrist-bridge] calibration countdown finished -> firing simultaneous Left+Right Trigger pulse (250ms)");
+            return true;
+        }
+        if (calibPhase == CalibPhase::Fired && now >= calibFiredShowUntilMs) {
+            calibPhase = CalibPhase::Idle;
+            calibFiredShowUntilMs = 0;
+            return true;
+        }
+        return false;
+    }
+
+    CalibPhase currentCalibPhase() const { return calibPhase; }
+
+    uint64_t calibRemainingMs(uint64_t now) const {
+        if (calibPhase == CalibPhase::AwaitConfirm) return calibConfirmDeadlineMs > now ? calibConfirmDeadlineMs - now : 0;
+        if (calibPhase == CalibPhase::Countdown) return calibFireAtMs > now ? calibFireAtMs - now : 0;
+        if (calibPhase == CalibPhase::Fired) return calibFiredShowUntilMs > now ? calibFiredShowUntilMs - now : 0;
+        return 0;
+    }
+
+    bool isDualTriggerPulseActive(uint64_t now) const { return dualTriggerPulseUntilMs > now; }
+
     bool isDualGripSequenceRunning(uint64_t now) const {
         return dualGripSeqStartMs > 0 && now >= dualGripSeqStartMs && (now - dualGripSeqStartMs) < GripSeqTotalMs;
     }
@@ -479,45 +854,24 @@ public:
             return synthesizeFallbackSkeleton(sideIdx, now, outBones);
         }
 
-        // Only WithoutController drives template capture & history; WithController follows if returning/fallback.
+        // Only WithoutController drives history; WithController follows if returning/fallback.
         std::array<vr::VRBoneTransform_t, 31> live{};
         std::memcpy(live.data(), rawBones, sizeof(vr::VRBoneTransform_t) * 31);
 
-        // Damp single-frame edge-of-FOV outward finger flip spikes before they reach VRChat.
+        // Layer 1 (Root Cause Fix): Prevent anatomical backward hyper-extension on ALL live frames!
+        bool clamped = clampAntiHyperextension(live);
+
+        // Layer 2: Damp single-frame edge-of-FOV jump spikes before they reach VRChat.
         bool rapidFrame = s.lastSkeletonPushMs > 0 && now >= s.lastSkeletonPushMs && (now - s.lastSkeletonPushMs) <= 45;
         float frameJumpDeg = s.hasLastOutputSkeleton ? maxFingerBoneJumpDeg(s.lastOutputSkeleton, live) : 0.0f;
         bool spiked = rapidFrame && s.hasLastOutputSkeleton && frameJumpDeg > EdgeSpikeJumpDeg;
         if (spiked) {
             blendSkeleton31(s.lastOutputSkeleton, live, 0.25f, live);
         }
+        bool modified = clamped || spiked;
 
         if (isWithoutController) {
-            // Capture/refine natural open 5-finger template ONLY when optical has been stably tracked
-            // in anatomical range for >= 800ms, never on uninitialized startup or FOV-edge frames!
-            bool stableLongEnough = s.lastOpticalPoseClean && s.opticalStableSinceMs > 0 &&
-                now >= s.opticalStableSinceMs && (now - s.opticalStableSinceMs) >= OpenTemplateStableMs;
-            bool steadyOpen = curlsValid && !spiked && frameJumpDeg < 12.0f &&
-                curls[0] >= OpenFingerCurlMin && curls[0] <= OpenFingerCurlMax &&
-                curls[1] >= OpenFingerCurlMin && curls[1] <= OpenFingerCurlMax &&
-                curls[2] >= OpenFingerCurlMin && curls[2] <= OpenFingerCurlMax &&
-                curls[3] >= OpenFingerCurlMin && curls[3] <= OpenFingerCurlMax;
-            if (stableLongEnough && steadyOpen) {
-                if (!s.hasOpenSkeleton) {
-                    s.openSkeleton = live;
-                    s.hasOpenSkeleton = true;
-                    char buf[160];
-                    std::snprintf(buf, sizeof(buf),
-                        "[wrist-bridge] %s captured clean open 5-finger template (curls=%.2f,%.2f,%.2f,%.2f)",
-                        label, curls[0], curls[1], curls[2], curls[3]);
-                    log(buf);
-                } else {
-                    std::array<vr::VRBoneTransform_t, 31> refined{};
-                    blendSkeleton31(s.openSkeleton, live, 0.05f, refined);
-                    s.openSkeleton = refined;
-                }
-            }
-
-            // Record clean history frame for ~70ms pre-dropout lookback (skips FOV-edge flip frames!).
+            // Record clean history frame for ~70ms pre-dropout lookback (hardcoded openSkeleton is never overwritten!).
             if (!spiked) {
                 s.skelHist[s.skelHistHead] = {now, live};
                 s.skelHistHead = (s.skelHistHead + 1) % SideState::SkelHistSize;
@@ -539,7 +893,7 @@ public:
                 s.lastOutputSkeleton = live;
                 s.hasLastOutputSkeleton = true;
                 s.lastSkeletonPushMs = now;
-                if (spiked) { outBones = live; return true; }
+                if (modified) { outBones = live; return true; }
                 return false;
             }
             float t = float(smoothstep(double(elapsed) / double(FingerReturnBlendMs)));
@@ -553,11 +907,12 @@ public:
         s.lastOutputSkeleton = live;
         s.hasLastOutputSkeleton = true;
         s.lastSkeletonPushMs = now;
-        if (spiked) { outBones = live; return true; }
+        if (modified) { outBones = live; return true; }
         return false;
     }
 
-    // Generates the smoothly-relaxed open-finger 31-bone skeleton while optical is lost.
+    // Holds the clean pre-loss finger pose steady while optical is lost (no sudden finger pop/open!),
+    // falling back to the built-in healthy flat skeleton only if no live optical frame was ever seen.
     bool synthesizeFallbackSkeleton(int sideIdx, uint64_t now, std::array<vr::VRBoneTransform_t, 31>& outBones) {
         if (!config.enabled || !config.fingerRelaxEnabled || sideIdx < 0 || sideIdx > 1) return false;
         auto& s = sides[sideIdx];
@@ -588,13 +943,8 @@ public:
             s.skelLeaveStart = cleanStart ? *cleanStart : (s.hasLastOutputSkeleton ? s.lastOutputSkeleton : s.openSkeleton);
         }
 
-        uint64_t elapsed = now >= s.skelLeaveStartMs ? now - s.skelLeaveStartMs : 0;
-        if (elapsed >= FingerLeaveBlendMs) {
-            outBones = s.openSkeleton;
-        } else {
-            float t = float(smoothstep(double(elapsed) / double(FingerLeaveBlendMs)));
-            blendSkeleton31(s.skelLeaveStart, s.openSkeleton, t, outBones);
-        }
+        // Maintain the exact clean pre-loss finger angles steady instead of forcing fingers open!
+        outBones = s.skelLeaveStart;
         s.lastOutputSkeleton = outBones;
         s.hasLastOutputSkeleton = true;
         s.lastSkeletonPushMs = now;
@@ -621,6 +971,29 @@ public:
 
         if (opticalOk) {
             vr::HmdQuaternion_t opticalRot = qNorm(rawHand.qRotation);
+            vr::DriverPose_t synth{};
+            if (wristOk && s.hasOffset) {
+                synth = synthesizeFromWrist(s, sideIdx, rollDeg, now, false);
+                Vec3 synthPos{synth.vecPosition[0], synth.vecPosition[1], synth.vecPosition[2]};
+                Vec3 rawPos{rawHand.vecPosition[0], rawHand.vecPosition[1], rawHand.vecPosition[2]};
+                double targetOptW = computeTargetOpticalWeight(synthPos, rawPos, now);
+                if (updateState) {
+                    if (s.optWeightLastMs == 0) {
+                        s.smoothedOptWeight = targetOptW;
+                    } else if (!s.opticalWasOk) {
+                        // Coming back from optical loss: ramp smoothly from 0% instead of snapping straight to 95%!
+                        s.smoothedOptWeight = 0.0;
+                    } else if (now > s.optWeightLastMs) {
+                        double dtSec = std::min(0.1, double(now - s.optWeightLastMs) / 1000.0);
+                        double alpha = 1.0 - std::exp(-dtSec / OptWeightSmoothTauSec);
+                        s.smoothedOptWeight += (targetOptW - s.smoothedOptWeight) * alpha;
+                    }
+                    s.optWeightLastMs = now;
+                    optW = s.smoothedOptWeight;
+                } else {
+                    optW = s.optWeightLastMs > 0 ? s.smoothedOptWeight : targetOptW;
+                }
+            }
 
             if (updateState) {
                 if (!s.opticalWasOk) {
@@ -633,11 +1006,10 @@ public:
                         s.posReturnBlending = true;
                         s.posReturnStartMs = now;
                         if (wristOk && s.hasOffset && s.hasLastOutputPos) {
-                            auto synthNow = synthesizeFromWrist(s, rollDeg);
                             Vec3 target{
-                                optW * rawHand.vecPosition[0] + (1.0 - optW) * synthNow.vecPosition[0],
-                                optW * rawHand.vecPosition[1] + (1.0 - optW) * synthNow.vecPosition[1],
-                                optW * rawHand.vecPosition[2] + (1.0 - optW) * synthNow.vecPosition[2]
+                                optW * rawHand.vecPosition[0] + (1.0 - optW) * synth.vecPosition[0],
+                                optW * rawHand.vecPosition[1] + (1.0 - optW) * synth.vecPosition[1],
+                                optW * rawHand.vecPosition[2] + (1.0 - optW) * synth.vecPosition[2]
                             };
                             s.posReturnDelta = {s.lastOutputPos.x - target.x, s.lastOutputPos.y - target.y, s.lastOutputPos.z - target.z};
                         } else {
@@ -652,7 +1024,7 @@ public:
                     s.returnBlendStartMs = now;
                     s.returnStartRot = s.lastOutputRot;
                     char buf[140];
-                    std::snprintf(buf, sizeof(buf), "[wrist-bridge] %s entered FOV -> blending to %.0f%% optical (pos %llums / rot %llums)",
+                    std::snprintf(buf, sizeof(buf), "[wrist-bridge] %s entered FOV -> FOV-gradient optical=%.0f%% (pos %llums / rot %llums)",
                         label, optW * 100.0, (unsigned long long)ReturnPosBlendMs, (unsigned long long)ReturnRotBlendMs);
                     log(buf);
                 }
@@ -673,13 +1045,14 @@ public:
                     s.lastPoseDiagMs = now;
                     char buf[240];
                     std::snprintf(buf, sizeof(buf),
-                        "[wrist-bridge] %s live wrist->hand: pos=(%.3f,%.3f,%.3f) q=(%.3f,%.3f,%.3f,%.3f)",
-                        label, localP.x, localP.y, localP.z, localQ.w, localQ.x, localQ.y, localQ.z);
+                        "[wrist-bridge] %s live wrist->hand: pos=(%.3f,%.3f,%.3f) optW=%.0f%%",
+                        label, localP.x, localP.y, localP.z, optW * 100.0);
                     log(buf);
                 }
 
+                // Only adapt wrist->hand offset when optical weight is high (well inside center FOV) and geometrically clean!
                 bool validForearmDir = (sideIdx == 0) ? (localP.x <= -MinForearmOffsetM) : (localP.x >= MinForearmOffsetM);
-                bool poseClean = validForearmDir && dist >= MinCalibDistanceM && dist <= MaxCalibDistanceM;
+                bool poseClean = optW >= 0.55 && validForearmDir && dist >= MinCalibDistanceM && dist <= MaxCalibDistanceM;
                 s.lastOpticalPoseClean = poseClean;
                 if (poseClean) {
                     s.offsetPos.x += (localP.x - s.offsetPos.x) * PosOffsetAlpha;
@@ -690,7 +1063,6 @@ public:
 
             vr::DriverPose_t out = rawHand;
             if (wristOk && s.hasOffset) {
-                auto synth = synthesizeFromWrist(s, rollDeg);
                 double targetPos[3] = {
                     optW * rawHand.vecPosition[0] + (1.0 - optW) * synth.vecPosition[0],
                     optW * rawHand.vecPosition[1] + (1.0 - optW) * synth.vecPosition[1],
@@ -713,17 +1085,26 @@ public:
                 }
             }
 
+            // Peripheral rotation stability: when optW drops below 0.35 near the FOV boundary,
+            // smoothly pre-blend palm rotation toward the forearm-collinear wrist orientation so the edge never twitches!
+            vr::HmdQuaternion_t targetRot = opticalRot;
+            if (wristOk && s.hasOffset && optW < 0.35) {
+                auto synthCol = synthesizeFromWrist(s, sideIdx, rollDeg, now, true);
+                double rotT = smoothstep(optW / 0.35);
+                targetRot = qNlerp(synthCol.qRotation, opticalRot, rotT);
+            }
+
             if (s.blendingToOptical) {
                 uint64_t elapsed = now >= s.returnBlendStartMs ? now - s.returnBlendStartMs : 0;
                 if (elapsed >= ReturnRotBlendMs) {
                     if (updateState) s.blendingToOptical = false;
-                    out.qRotation = opticalRot;
+                    out.qRotation = targetRot;
                 } else {
                     double t = smoothstep(double(elapsed) / double(ReturnRotBlendMs));
-                    out.qRotation = qNlerp(s.returnStartRot, opticalRot, t);
+                    out.qRotation = qNlerp(s.returnStartRot, targetRot, t);
                 }
             } else {
-                out.qRotation = opticalRot;
+                out.qRotation = targetRot;
             }
 
             if (updateState) {
@@ -740,10 +1121,11 @@ public:
             s.lastOpticalPoseClean = false;
             s.opticalLostSinceMs = now;
             s.posReturnBlending = false;
+            s.smoothedOptWeight = 0.0;
             // Anchor world-space bias (lastOutputPos - wristSynth) so dropout has 0.000mm snap
             // and immediately follows relative wrist movement while decaying imperceptibly over ~2.5s!
             if (wristOk && s.hasOffset && s.hasLastOutputPos) {
-                auto synthNow = synthesizeFromWrist(s, rollDeg);
+                auto synthNow = synthesizeFromWrist(s, sideIdx, rollDeg, now, true);
                 Vec3 bias{
                     s.lastOutputPos.x - synthNow.vecPosition[0],
                     s.lastOutputPos.y - synthNow.vecPosition[1],
@@ -761,7 +1143,7 @@ public:
         }
 
         if (wristOk && s.hasOffset) {
-            auto synth = synthesizeFromWrist(s, rollDeg);
+            auto synth = synthesizeFromWrist(s, sideIdx, rollDeg, now, true);
 
             // Complementary filter: apply anchored world-space bias and decay slowly (tau = 2.5s).
             if (s.worldBiasActive) {

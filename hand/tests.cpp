@@ -128,6 +128,43 @@ static void wristBridgeConfigTests() {
     testWristConfig.leftFistSpaceDrag=false;
     gestureTestNow+=1000; h.frame(1,pinkyContact,10);
     check(!h.input.booleans[18]&&!h.input.booleans[19],"disabling leftFistSpaceDrag releases /input/y");
+
+    // 1. Left 3-finger Grip + mutual exclusion with thumb+pinky Y drag
+    testLiveControls.gripIncludeIndex=false; testLiveControls.leftGrip=true; testWristConfig.leftFistSpaceDrag=true;
+    gestureTestNow+=1000; h.arm(1);
+    h.frame(1,h.three,20);
+    check(h.input.scalars[12]==1&&!h.input.booleans[18],"left back-3-finger bend presses Left Grip when gripIncludeIndex=false");
+    h.frame(1,pinkyContact,20);
+    check(h.input.booleans[18]&&h.input.scalars[12]==0,"left thumb+pinky Y drag suppresses Left Grip");
+    h.hold(1,h.open,40);
+
+    // 2. Right 4-finger OVR 3x fist works even when gripIncludeIndex=false AND 3-finger Grip is held between clenches!
+    gestureTestNow+=2000; h.arm(2);
+    h.frame(2,h.three,20);
+    check(h.input.scalars[22]==1,"right 3-finger Grip held with gripIncludeIndex=false");
+    h.frame(2,h.four,100); h.hold(2,h.three,40); // clench 1 (index curls then extends, back 3 stay curled!)
+    h.frame(2,h.four,300); h.hold(2,h.three,40); // clench 2
+    h.frame(2,h.four,300);                       // clench 3 -> triggers OVR double-tap!
+    check(h.input.scalars[12]==0&&h.input.scalars[22]==0,"4-finger 3x fist triggers OVR lead-off even while gripIncludeIndex=false");
+    h.frame(2,h.open,60);
+    check(h.input.scalars[12]==1&&h.input.scalars[22]==1,"4-finger 3x fist pulses BOTH grips with gripIncludeIndex=false");
+    gestureTestNow+=1500; h.arm(2);
+
+    // 3. Left 4-finger full fist 3x within 3s (even while gripIncludeIndex=false) -> AwaitConfirm -> 1x Left fist confirm -> 5s countdown -> simultaneous Left+Right Trigger
+    testWristConfig.rightMiddleCalibEnabled=true; testWristConfig.calibCountdownMs=5000;
+    gestureTestNow+=1000; h.arm(1);
+    h.frame(1,h.four,20); h.hold(1,h.three,40); // clench 1 (4 fingers, even while back 3 stay curled!)
+    h.frame(1,h.four,300); h.hold(1,h.three,40); // clench 2
+    h.frame(1,h.four,300);                       // clench 3 -> enters AwaitConfirm
+    check(h.input.scalars[10]==0&&h.input.scalars[20]==0,"left 4-finger fist 3x enters AwaitConfirm without premature trigger click");
+    h.hold(1,h.open,40);
+    // Confirm once with left 4-finger fist within 2s -> starts 5s countdown
+    h.frame(1,h.four,300); h.hold(1,h.open,40);
+    gestureTestNow+=4900; engine.pose(1,h.pose); engine.pose(2,h.pose); engine.tick();
+    check(h.input.scalars[10]==0&&h.input.scalars[20]==0,"dual trigger not yet fired at 4.9s");
+    gestureTestNow+=150; engine.pose(1,h.pose); engine.pose(2,h.pose); engine.tick();
+    check(h.input.scalars[10]==1&&h.input.scalars[20]==1,"5s countdown fires simultaneous Left+Right Trigger");
+    testLiveControls=LiveControls{};
     // Right 3x fist within 3s -> triggers dual grip double-tap sequence
     h.arm(2);
     h.frame(2,h.four,20); h.hold(2,h.open,40);
@@ -168,6 +205,6 @@ static void smoke(const wchar_t* path) {
     error=0; check(factory("CodexUnknownInterface_999",&error)==nullptr,"unsupported interface forwarded correctly");
 }
 int wmain(int argc,wchar_t** argv) {
-    try { testWristConfig.enabled=false; testWristConfig.leftFistSpaceDrag=false; testWristConfig.rightFistOvrToggle=false; timingTests(); engineTests(); handRayTests(); rayEngineTests(); clickStabilizerUnitTests(); clickStabilizerEngineTests(); wholeHandTests(); handFilterTests(); handFilterIntegrationTests(); liveControlsTests(); palmGestureTests(); interfaceRoutingTests(); wristBridgeConfigTests(); if(argc==2) smoke(argv[1]); std::cout<<"PASS: "<<checks<<" checks\n"; return 0; }
+    try { testWristConfig.enabled=false; testWristConfig.leftFistSpaceDrag=false; testWristConfig.rightFistOvrToggle=false; testWristConfig.rightMiddleCalibEnabled=false; timingTests(); engineTests(); handRayTests(); rayEngineTests(); clickStabilizerUnitTests(); clickStabilizerEngineTests(); wholeHandTests(); handFilterTests(); handFilterIntegrationTests(); liveControlsTests(); palmGestureTests(); interfaceRoutingTests(); wristBridgeConfigTests(); if(argc==2) smoke(argv[1]); std::cout<<"PASS: "<<checks<<" checks\n"; return 0; }
     catch(const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<" (Win32="<<GetLastError()<<")\n"; return 1; }
 }

@@ -1,12 +1,12 @@
 ﻿#pragma once
 struct LiveControls {
-    bool enabled=true,leftDashboard=true,rightTrigger=true,rightGrip=true;
+    bool enabled=true,leftDashboard=true,leftGrip=true,rightTrigger=true,rightGrip=true;
     bool blockOtherDashboard=true,gripIncludeIndex=true,tiltEnabled=true,clickStabilize=true;
     uint64_t leftHoldMs=1000;
     double tiltDegrees=5,leftPalmUpAngle=55;
     std::wstring revision;
     bool operator==(const LiveControls& b) const {
-        return enabled==b.enabled&&leftDashboard==b.leftDashboard&&rightTrigger==b.rightTrigger&&rightGrip==b.rightGrip&&
+        return enabled==b.enabled&&leftDashboard==b.leftDashboard&&leftGrip==b.leftGrip&&rightTrigger==b.rightTrigger&&rightGrip==b.rightGrip&&
             blockOtherDashboard==b.blockOtherDashboard&&gripIncludeIndex==b.gripIncludeIndex&&tiltEnabled==b.tiltEnabled&&clickStabilize==b.clickStabilize&&
             leftHoldMs==b.leftHoldMs&&tiltDegrees==b.tiltDegrees&&leftPalmUpAngle==b.leftPalmUpAngle;
     }
@@ -70,6 +70,7 @@ public:
 inline void overlayControls(const ControlsIni& ini,LiveControls& c,handfilter::Config& f) {
     c.enabled=ini.flag(L"Controls",L"Enabled",c.enabled);
     c.leftDashboard=ini.flag(L"Controls",L"LeftDashboard",c.leftDashboard);
+    c.leftGrip=ini.flag(L"Controls",L"LeftGrip",c.leftGrip);
     c.rightTrigger=ini.flag(L"Controls",L"RightTrigger",c.rightTrigger);
     c.rightGrip=ini.flag(L"Controls",L"RightGrip",c.rightGrip);
     c.gripIncludeIndex=ini.flag(L"Controls",L"GripIncludeIndex",c.gripIncludeIndex);
@@ -108,7 +109,7 @@ inline void publishControlsStatus(const LiveControls& c) {
     if(!GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768)) return;
     std::wstring dir=std::wstring(local)+L"\\PicoHandControl"; CreateDirectoryW(dir.c_str(),nullptr);
     auto target=dir+L"\\driver-status.ini",stage=target+L".tmp";
-    std::wstring wide=L"[Driver]\nVersion=27\nProcessId="+std::to_wstring(GetCurrentProcessId())+
+    std::wstring wide=L"[Driver]\nVersion=28\nProcessId="+std::to_wstring(GetCurrentProcessId())+
         L"\nAppliedRevision="+c.revision+L"\n";
     int n=WideCharToMultiByte(CP_UTF8,0,wide.data(),int(wide.size()),nullptr,0,nullptr,nullptr);
     std::string data(n,'\0'); WideCharToMultiByte(CP_UTF8,0,wide.data(),int(wide.size()),data.data(),n,nullptr,nullptr);

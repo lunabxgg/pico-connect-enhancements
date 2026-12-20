@@ -198,6 +198,8 @@ static class PackageTests {
             string lnk=Path.Combine(run,"快捷方式 测试","PICO 增强控制面板.lnk");Integration.Shortcut(lnk,Path.Combine(run,"独立应用","PicoEnhancements.exe"),"--manage");
             Check(File.Exists(lnk)&&new FileInfo(lnk).Length>0,"Unicode shortcut created regardless of system code page");
             string panel=Path.Combine(run,"panel");Directory.CreateDirectory(panel);using(var form=new ControlPanel(panel,true))form.SelfTest(panel);
+            CalibHud.RenderSelfTest(panel);
+            Check(File.Exists(Path.Combine(panel,"calib-hud-confirm.png"))&&File.Exists(Path.Combine(panel,"calib-hud-countdown.png")),"VR calibration HUD cards rendered");
             using(var form=new SetupWindow(root,true))form.Render(Path.Combine(run,"setup.png"));
             File.WriteAllText(Path.Combine(run,"result.txt"),"PASS: "+checks+" installer checks; real original component fixtures; fresh install; legacy migration; 1.3.4 upgrade; legacy quality cleanup; stale-record migration; config preservation; unrecognised file rejection; unverified-build compatibility mode; install/uninstall rollback; pristine restoration; panel self-test and setup render.");
             File.WriteAllText(Path.Combine(output,"last-package-test.txt"),run);return 0;

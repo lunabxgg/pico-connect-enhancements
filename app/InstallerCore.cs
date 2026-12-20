@@ -62,7 +62,7 @@ static class AppPaths {
     }
 }
 static class Payload {
-    public const string AppVersion="1.7.2",PicoVersion="20.6.7";
+    public const string AppVersion="1.8.0",PicoVersion="20.6.7";
     // PICO Connect 20.6.7 (Streaming Service 2.5.6.7, build 104286354). Values from tools/locate_offsets.py.
     // This is the verified build. Other builds are handled without recorded values: see PeImage.
     public const string OriginalDriverHash="f636d9e64468c96e7f9073a53f90a1c2efeddca20f598e193dca6a77a5eb7c85";
